@@ -808,6 +808,27 @@ Describe 'Save-Plan' {
                 $text.Contains($script:Marker) | Should -BeTrue;
             }
 
+            It 'keeps the lines of a fenced plantuml block in a Design section byte-identical' {
+                $f = New-Fixture -Existing;
+                $long = '  Alice -> Bob : ' + ((1..30 | ForEach-Object { 'word' }) -join ' ');
+                $prose = (1..40 | ForEach-Object { 'word' }) -join ' ';
+                $block = @('```plantuml', '@startuml', $long, 'Bob  ->   Alice : ok', '@enduml', '```');
+                $content = (@('# Plan: a plan', '', '## Decisions', '', '- one', '', '## Design', '', $prose, '') + $block + @('', '## Steps', '', '1. First step', '') ) -join "`n";
+                Write-Plan $f -Name 'new.md' -Content $content;
+
+                $result = Invoke-SavePlan $f;
+
+                $result.Committed | Should -BeTrue;
+                $result.Format.Attempted | Should -BeTrue;
+                $long.Length | Should -BeGreaterThan 80;
+                $lines = @((git -C $f.PlansRepo show 'HEAD:widget/new.md' | Out-String) -split "`r?`n");
+                $lines | Should -Not -Contain $prose;
+                @($lines | Where-Object { $_ -like 'word word*' -and $_.Length -gt 80 }) | Should -HaveCount 0;
+                $start = [array]::IndexOf($lines, '```plantuml');
+                $start | Should -BeGreaterThan -1;
+                $lines[$start..($start + $block.Count - 1)] | Should -Be $block;
+            }
+
             It 'reports only a one-word edit when the committed plan is saved again' {
                 $f = New-Fixture -Existing;
                 Write-Plan $f -Name 'new.md' -Content $script:RealPlan;
