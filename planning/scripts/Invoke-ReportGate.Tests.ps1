@@ -1,6 +1,6 @@
 BeforeAll {
     $script:Script = Join-Path $PSScriptRoot 'Invoke-ReportGate.ps1'
-    $script:Prefix = 'Deliver your completion report to the lead via SendMessage'
+    $script:Prefix = 'Only SendMessage reaches'
 
     function script:ConvertTo-Line
     {
@@ -195,6 +195,89 @@ Describe 'Invoke-ReportGate' {
         }
     }
 
+    Context 'feedback' {
+        BeforeEach {
+            $script:Fmt = "REPORT-FORMAT:`n``````json`n{`"zebra`": 1}`n``````"
+        }
+
+        It 'names no report shape when the assignment has no format section' {
+            Set-Content $script:Transcript @((New-Assignment), (New-Prose))
+            $r = Invoke-Gate (New-Payload) $script:State
+            $r.ExitCode | Should -Be 2
+            $r.Stderr | Should -Not -Match 'outcome|files|evidence'
+        }
+
+        It 'takes the lead name from teammate_id' {
+            Set-Content $script:Transcript @((New-Assignment '<teammate-message teammate_id="boss" summary="x">do it</teammate-message>'), (New-Prose))
+            $r = Invoke-Gate (New-Payload) $script:State
+            $r.Stderr | Should -BeLike 'Only SendMessage reaches boss. *'
+            $r.Stderr | Should -BeLike '*Send your full reply to boss by SendMessage now*'
+        }
+
+        It 'uses the lead for an untagged assignment' {
+            Set-Content $script:Transcript @((New-Assignment 'plain spawn prompt'), (New-Prose))
+            $r = Invoke-Gate (New-Payload) $script:State
+            $r.Stderr | Should -BeLike 'Only SendMessage reaches the lead. *'
+            $r.Stderr | Should -BeLike '*Send your full reply to the lead by SendMessage now*'
+        }
+
+        It 'restates a format section from the spawn prompt verbatim' {
+            Set-Content $script:Transcript @((New-Assignment "plain spawn prompt`n$($script:Fmt)"), (New-Prose))
+            $r = Invoke-Gate (New-Payload) $script:State
+            $r.Stderr.Contains("`nThe reply format your assignment asked for:`n$($script:Fmt)") | Should -BeTrue
+        }
+
+        It 'prefers a section in a later assignment over the spawn prompt' {
+            $first = New-Assignment "<teammate-message teammate_id=`"boss`">go`nREPORT-FORMAT: old</teammate-message>"
+            $later = New-Assignment "<teammate-message teammate_id=`"boss`">again`nREPORT-FORMAT: new</teammate-message>"
+            Set-Content $script:Transcript @($first, (New-Prose), $later, (New-Prose))
+            $r = Invoke-Gate (New-Payload) $script:State
+            $r.Stderr | Should -BeLike '*REPORT-FORMAT: new*'
+            $r.Stderr | Should -Not -BeLike '*REPORT-FORMAT: old*'
+        }
+
+        It 'falls back to the spawn prompt when a later assignment has no section' {
+            $first = New-Assignment "go`nREPORT-FORMAT: old"
+            $later = New-Assignment '<teammate-message teammate_id="boss">again</teammate-message>'
+            Set-Content $script:Transcript @($first, (New-Prose), $later, (New-Prose))
+            $r = Invoke-Gate (New-Payload) $script:State
+            $r.Stderr | Should -BeLike 'Only SendMessage reaches boss. *'
+            $r.Stderr | Should -BeLike '*REPORT-FORMAT: old*'
+        }
+
+        It 'handles a tagged assignment in the session-sentence form' {
+            $prefixed = New-Assignment "Another Claude session sent a message: <teammate-message teammate_id=`"boss`">go`nREPORT-FORMAT: shape</teammate-message>"
+            Set-Content $script:Transcript @((New-Assignment 'spawn'), (New-Prose), $prefixed, (New-Prose))
+            $r = Invoke-Gate (New-Payload) $script:State
+            $r.Stderr | Should -BeLike 'Only SendMessage reaches boss. *'
+            $r.Stderr | Should -BeLike '*REPORT-FORMAT: shape*'
+            $r.Stderr | Should -Not -BeLike '*</teammate-message>*'
+        }
+
+        It 'leaves the closing teammate-message tag out of the section' {
+            Set-Content $script:Transcript @((New-Assignment "<teammate-message teammate_id=`"boss`">go`nREPORT-FORMAT: shape</teammate-message>"), (New-Prose))
+            $r = Invoke-Gate (New-Payload) $script:State
+            $r.Stderr | Should -BeLike '*REPORT-FORMAT: shape*'
+            $r.Stderr | Should -Not -BeLike '*</teammate-message>*'
+        }
+
+        It 'leaves out a section over 4000 characters' {
+            $big = 'REPORT-FORMAT: ' + ('x' * 4000)
+            Set-Content $script:Transcript @((New-Assignment "spawn`n$big"), (New-Prose))
+            $r = Invoke-Gate (New-Payload) $script:State
+            $r.ExitCode | Should -Be 2
+            $r.Stderr | Should -Not -BeLike '*REPORT-FORMAT*'
+            $r.Stderr | Should -Not -BeLike '*The reply format your assignment asked for:*'
+        }
+
+        It 'gives the fixed sentence alone without a section' {
+            Set-Content $script:Transcript @((New-Assignment), (New-Prose))
+            $r = Invoke-Gate (New-Payload) $script:State
+            $expected = 'Only SendMessage reaches boss. Nothing you wrote since your last assignment was delivered. Send your full reply to boss by SendMessage now, in the reply format your assignment asked for. Send the content itself, not a summary of it and not a pointer to it. Then go idle.'
+            $r.Stderr.Trim() | Should -Be ($expected -replace 'boss', 'team-lead')
+        }
+    }
+
     Context 'report present' {
         It 'exits 0 and removes the state key' {
             New-Item -ItemType Directory -Force (Join-Path $script:State 'report-gate') | Out-Null
@@ -265,7 +348,7 @@ Describe 'Invoke-ReportGate' {
 
     Context 'what counts as an assignment' {
         It 'does not count the feedback wrapped in a teammate-message tag as an assignment' {
-            $wrapped = New-Assignment "<teammate-message teammate_id=`"system`">$($script:Prefix) as one fenced json block</teammate-message>"
+            $wrapped = New-Assignment "<teammate-message teammate_id=`"system`">$($script:Prefix) lead. Send your reply.</teammate-message>"
             Set-Content $script:Transcript @((New-Assignment), (New-Report), $wrapped, (New-Prose))
             (Invoke-Gate (New-Payload) $script:State).ExitCode | Should -Be 0
         }
@@ -276,7 +359,7 @@ Describe 'Invoke-ReportGate' {
         }
 
         It 'does not count feedback wrapped in a tag with a greater-than sign in an attribute' {
-            $wrapped = New-Assignment "<teammate-message teammate_id=`"system`" summary=`"a > b`">$($script:Prefix) as one fenced json block</teammate-message>"
+            $wrapped = New-Assignment "<teammate-message teammate_id=`"system`" summary=`"a > b`">$($script:Prefix) lead. Send your reply.</teammate-message>"
             Set-Content $script:Transcript @((New-Assignment), (New-Report), $wrapped, (New-Prose))
             (Invoke-Gate (New-Payload) $script:State).ExitCode | Should -Be 0
         }
@@ -288,7 +371,7 @@ Describe 'Invoke-ReportGate' {
         }
 
         It 'does not count prefixed feedback as an assignment' {
-            $wrapped = New-Assignment "Another Claude session sent a message: <teammate-message teammate_id=`"system`">$($script:Prefix) as one fenced json block</teammate-message>"
+            $wrapped = New-Assignment "Another Claude session sent a message: <teammate-message teammate_id=`"system`">$($script:Prefix) lead. Send your reply.</teammate-message>"
             Set-Content $script:Transcript @((New-Assignment), (New-Report), $wrapped, (New-Prose))
             (Invoke-Gate (New-Payload) $script:State).ExitCode | Should -Be 0
         }
