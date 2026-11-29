@@ -30,8 +30,9 @@ line:
 
 ## `Team:` — how large
 
-A comma-separated list of member names. Size is **read off the plan, not
-invented**:
+A comma-separated list of member names. They are bare role names; you spawn each
+as `<name>-mte` (`verifier` becomes `verifier-mte`). Size is **read off the
+plan, not invented**:
 
 - **One implementer per subsystem the steps touch.** This is what warm context
   buys: a member that already mapped the parser takes a second parser step in

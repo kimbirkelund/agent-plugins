@@ -272,8 +272,8 @@ Branch in place:
    removes the control. The default is `at end`, and between the checkpoints the
    line names, the run is unattended: nobody is waiting to be consulted, so you
    decide and record, and you stop only on a stop condition from `execution.md`.
-3. Spawn the members `Team:` names and run the steps at the concurrency
-   `Parallel:` allows.
+3. Spawn the members `Team:` names, each as `<name>-mte`, and run the steps at
+   the concurrency `Parallel:` allows.
 4. When the work is finished, run the spent check in _When the plan has served
    its purpose_, and set `Status: DONE` only once it passes. Anything that
    diverged from the plan is already under `## Divergences`, written as it
@@ -306,7 +306,9 @@ in.
 `Team:` names who exists; `execution.md` has the rules that roster binds you to,
 and they are not optional — they hold even when a plan says otherwise. Spawn the
 members the plan names, one implementer per subsystem, and re-address a warm
-implementer by name when a later step lands in the code it already knows.
+implementer by name when a later step lands in the code it already knows. A
+member is spawned and addressed as `<name>-mte`; the suffix switches the report
+gate on.
 
 Two directions are closed to you. You may not staff **below** the plan's roles:
 the verifier never implements, the reviewer never reviews its own code, and
@@ -339,7 +341,8 @@ member that is not given it cannot find it. Tell it not to commit — committing
 is yours, for the reasons below — so it leaves its work in the tree and reports
 the paths. Then the rest of the prompt items `delegation.md` lists, ending with
 how to reach you — report by `SendMessage` to your name — and its output
-contract.
+contract. The contract starts with a `REPORT-FORMAT:` line; see
+`../pln/references/delegation.md` for the wording.
 
 Each member's **initial prompt** — the one you give when you spawn it, not the
 later `SendMessage` turns — also carries, near its start and before the output

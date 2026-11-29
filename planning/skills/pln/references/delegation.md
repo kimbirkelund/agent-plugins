@@ -74,6 +74,12 @@ unnamed spawn is not a lighter option for a quick job; it is a member you cannot
 reach, and it is not used. See _Teammates, not subagents_ below for what the two
 mechanisms actually are.
 
+**Every member's name ends in `-mte`, forks included.** The suffix is what
+switches the report gate on: the `TeammateIdle` hook acts only on a teammate
+whose name ends in `-mte`, exact casing, and leaves any other teammate alone.
+Spawn `verifier` as `verifier-mte`, and address it by that name in every
+`SendMessage` and `TaskStop`. Your own name carries no suffix.
+
 **All communication goes through `SendMessage`, in both directions.** You spawn
 a member once, with its name and its first prompt. Every later exchange — the
 next step, a follow-up question, an answer, a failure handed back — goes to that
@@ -256,6 +262,14 @@ it and either drops it or stalls. "The json block is the payload; anything
 outside it is ignored" gets you the same parseable result without the member
 fighting the instruction.
 
+**Begin the contract with a `REPORT-FORMAT:` line, and let it run to the end of
+the prompt.** The line stands alone, and everything from it to the end of the
+prompt is the contract. The report gate hook restates that section verbatim when
+it pushes a teammate back for not reporting, so the teammate sees the reply
+format it was asked for instead of a shape the hook invents. A follow-up sent by
+`SendMessage` that asks for a different reply shape carries its own
+`REPORT-FORMAT:` section.
+
 **Say the contract binds every turn.** Every member is a teammate, and a
 teammate reports to you every time it finishes a turn — so a member you
 re-address for a second step, or hand a failed verification back to, reports
@@ -268,6 +282,7 @@ misread the contract.
 A serviceable default, adapt the fields per job:
 
 ````
+REPORT-FORMAT:
 Your report is the return value — read by a program, not a person. Send it to me,
 <lead name>, by SendMessage. The SendMessage is the report: one fenced json block, anything
 outside it is ignored. After it returns, reply with the single word `sent` and stop; anything

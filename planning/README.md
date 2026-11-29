@@ -254,14 +254,26 @@ Placeholders:
 ## Report gate hook
 
 `hooks/hooks.json` registers a `TeammateIdle` hook that runs
-`scripts/Invoke-ReportGate.ps1`. It enforces `/impl`'s output contract: a
-teammate must deliver its report by `SendMessage`, because a turn that ends in
-prose reaches nobody.
+`scripts/Invoke-ReportGate.ps1`. It enforces the output contract of a member
+spawned by `/pln`, `/impl` or `/fnsh`: a teammate must deliver its report by
+`SendMessage`, because a turn that ends in prose reaches nobody.
 
 When a teammate is about to go idle and has not sent a `SendMessage` since its
-last assignment, the hook exits 2 and feeds back a reminder to deliver the
-completion report to the lead. The hook gates every teammate, not only those
-spawned by `/impl`.
+last assignment, the hook exits 2 and feeds back a reminder to send its full
+reply to the lead. The hook gates only a teammate whose name ends in `-mte`,
+exact casing; the skills give every member they spawn that suffix. Any other
+teammate idles untouched.
+
+The feedback names no report shape. It says that only `SendMessage` reaches the
+lead and tells the teammate to send its full reply now. The lead is named by the
+`teammate_id` attribute of the latest assignment's `<teammate-message>` tag,
+else it is "the lead".
+
+When an assignment has a line starting with `REPORT-FORMAT:`, the feedback ends
+with that section, from the line to the end of the assignment's text, restated
+verbatim; a closing `</teammate-message>` tag is not part of it. The hook takes
+the section from the latest assignment that has one, else from the spawn prompt,
+which is the first user entry. A section over 4000 characters is left out.
 
 - **Transcript** — the payload's `transcript_path` is the lead session's, not
   the teammate's. The hook derives the teammate's transcript from it:
@@ -278,7 +290,8 @@ spawned by `/impl`.
   `<session_id>:<agent_id>`. When `CLAUDE_PLUGIN_DATA` is unset, the system temp
   directory is used.
 - **Fail open** — a missing, unreadable or over-5 MB derived transcript, an
-  `agentId` mismatch, bad input, a payload without `session_id` or `agent_id`,
+  `agentId` mismatch, bad input, a payload without `session_id` or `agent_id`, a
+  payload with no `teammate_name` or an empty one, a name not ending in `-mte`,
   or a state-file error never blocks the teammate.
 - **Scope** — `TeammateIdle` fires only in agent-teams sessions
   (`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`). Elsewhere the hook never runs.

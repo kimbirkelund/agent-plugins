@@ -43,10 +43,10 @@ capping what comes back.
 The team is two named members, spawned when the first event needs them and
 re-addressed by name after that:
 
-- **fixer**, on `opus`. It classifies pipeline failures, judges review comments,
-  makes fixes and resolves conflicts. Classifying a failure and judging a
-  comment are root-cause work.
-- **verifier**, on a cheap model. It runs the plan's `Verify:` line in the
+- **fixer-mte**, on `opus`. It classifies pipeline failures, judges review
+  comments, makes fixes and resolves conflicts. Classifying a failure and
+  judging a comment are root-cause work.
+- **verifier-mte**, on a cheap model. It runs the plan's `Verify:` line in the
   foreground, never with `run_in_background`, and returns pass or fail with the
   shortest line that identifies a failure, quoted exactly. It never fixes
   anything.
@@ -55,8 +55,9 @@ Every member prompt stands alone: the repository root, the plan's absolute path,
 what the event is (quoted from the event JSON), what to return, that it must not
 commit, stage or push, that it must not write to the forge or to the plan, and
 how to reach you — report by `SendMessage` to your name — with its output
-contract. Each member's initial prompt carries, near its start and before the
-output contract, verbatim, this sentence:
+contract, which starts with a `REPORT-FORMAT:` line. Each member's initial
+prompt carries, near its start and before the output contract, verbatim, this
+sentence:
 
 > Time matters here: do not spend time that can be avoided, and the earlier a
 > correct result is obtained, the better.
