@@ -141,7 +141,8 @@ plan and check:
    - `DONE` — the plan is spent. Refuse and say so. The plan and its history
      stay where they are; point the user at `/pln` for the next piece of work.
      Re-running a finished plan re-does landed work.
-3. **It has a `## How to execute plan` section.**
+3. **It has a `## How to execute plan` section.** `## Design` is optional: never
+   require it, and never refuse a plan for lacking one.
 4. **It states `Team:`** — a list of member names carrying at least one
    implementer, a verifier and a reviewer. The floor is not negotiable and you
    may not staff below it: the verifier and the reviewer are the run's only
@@ -337,12 +338,13 @@ worktree, if the hook made one — the step **quoted in full** from the plan, th
 constraints that bind in this repository, the condition that makes the step
 done, and the plan's absolute path so it can read the plan itself for
 surrounding detail. That path is no longer guessable from the repository, so a
-member that is not given it cannot find it. Tell it not to commit — committing
-is yours, for the reasons below — so it leaves its work in the tree and reports
-the paths. Then the rest of the prompt items `delegation.md` lists, ending with
-how to reach you — report by `SendMessage` to your name — and its output
-contract. The contract starts with a `REPORT-FORMAT:` line; see
-`../pln/references/delegation.md` for the wording.
+member that is not given it cannot find it. When the plan has a `## Design`
+section, tell the member to read it from the plan path before starting. Tell it
+not to commit — committing is yours, for the reasons below — so it leaves its
+work in the tree and reports the paths. Then the rest of the prompt items
+`delegation.md` lists, ending with how to reach you — report by `SendMessage` to
+your name — and its output contract. The contract starts with a `REPORT-FORMAT:`
+line; see `../pln/references/delegation.md` for the wording.
 
 Each member's **initial prompt** — the one you give when you spawn it, not the
 later `SendMessage` turns — also carries, near its start and before the output
@@ -602,7 +604,8 @@ member's. You are holding the plan, which is exactly what that judgment needs.
 Anything done differently from the plan belongs under `## Divergences` with the
 reason, written when it happens rather than reconstructed at the end. The plan
 is the record of what was intended; a gap between it and what shipped should be
-visible there, not only in this conversation.
+visible there, not only in this conversation. That includes drift from
+`## Design`: record it under `## Divergences` and do not redraw the diagram.
 
 ## When the plan has served its purpose
 
