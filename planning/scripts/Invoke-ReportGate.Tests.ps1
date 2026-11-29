@@ -121,7 +121,7 @@ BeforeAll {
     function script:New-Payload
     {
         param([hashtable] $Override = @{})
-        $payload = @{ session_id = 's1'; agent_id = 'a1'; teammate_name = 'mate'; transcript_path = $script:Lead }
+        $payload = @{ session_id = 's1'; agent_id = 'a1'; teammate_name = 'worker-mte'; transcript_path = $script:Lead }
         foreach ($name in $Override.Keys)
         {
             $payload[$name] = $Override[$name]
@@ -145,6 +145,54 @@ Describe 'Invoke-ReportGate' {
         Remove-Item $script:State, (Join-Path $TestDrive 's1'), $script:Lead -Recurse -Force -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Force (Split-Path $script:Transcript) | Out-Null
         Set-Content $script:Lead ''
+    }
+
+    Context 'trigger on the teammate name' {
+        BeforeEach {
+            Set-Content $script:Transcript @((New-Assignment), (New-Prose))
+        }
+
+        It 'gates a name ending in -mte' {
+            $r = Invoke-Gate (New-Payload @{ teammate_name = 'probe-mte' }) $script:State
+            $r.ExitCode | Should -Be 2
+            (Get-State)['s1:a1'] | Should -Be 1
+        }
+
+        It 'exits 0 without state for a name without the suffix, although no report was made' {
+            $r = Invoke-Gate (New-Payload @{ teammate_name = 'probe' }) $script:State
+            $r.ExitCode | Should -Be 0
+            $r.Stderr | Should -BeNullOrEmpty
+            Test-Path (Join-Path $script:State 'report-gate') | Should -BeFalse
+        }
+
+        It 'exits 0 without state when teammate_name is missing' {
+            $payload = @{ session_id = 's1'; agent_id = 'a1'; transcript_path = $script:Lead } | ConvertTo-Json -Compress
+            $r = Invoke-Gate $payload $script:State
+            $r.ExitCode | Should -Be 0
+            $r.Stderr | Should -BeNullOrEmpty
+            Test-Path (Join-Path $script:State 'report-gate') | Should -BeFalse
+        }
+
+        It 'exits 0 without state when teammate_name is empty' {
+            $r = Invoke-Gate (New-Payload @{ teammate_name = '' }) $script:State
+            $r.ExitCode | Should -Be 0
+            $r.Stderr | Should -BeNullOrEmpty
+            Test-Path (Join-Path $script:State 'report-gate') | Should -BeFalse
+        }
+
+        It 'does not gate the suffix in other casing' {
+            $r = Invoke-Gate (New-Payload @{ teammate_name = 'probe-MTE' }) $script:State
+            $r.ExitCode | Should -Be 0
+            $r.Stderr | Should -BeNullOrEmpty
+            Test-Path (Join-Path $script:State 'report-gate') | Should -BeFalse
+        }
+
+        It 'does not gate a name with -mte in the middle' {
+            $r = Invoke-Gate (New-Payload @{ teammate_name = 'probe-mte-2' }) $script:State
+            $r.ExitCode | Should -Be 0
+            $r.Stderr | Should -BeNullOrEmpty
+            Test-Path (Join-Path $script:State 'report-gate') | Should -BeFalse
+        }
     }
 
     Context 'report present' {
@@ -206,7 +254,7 @@ Describe 'Invoke-ReportGate' {
         It 'keys on agent_id, not teammate_name' {
             Invoke-Gate (New-Payload) $script:State | Out-Null
             (Get-State).ContainsKey('s1:a1') | Should -BeTrue
-            (Get-State).ContainsKey('s1:mate') | Should -BeFalse
+            (Get-State).ContainsKey('s1:worker-mte') | Should -BeFalse
         }
 
         It 'pushes back when only the lead transcript holds a SendMessage' {
@@ -308,8 +356,8 @@ Describe 'Invoke-ReportGate' {
 
         It 'exits 0 without state when agent_id is missing, even with teammate_name' {
             Set-Content $script:Transcript @((New-Assignment), (New-Prose))
-            Set-Content (Join-Path (Split-Path $script:Transcript) 'agent-mate.jsonl') @((New-Assignment), (New-Prose))
-            $payload = @{ session_id = 's1'; teammate_name = 'mate'; transcript_path = $script:Lead } | ConvertTo-Json -Compress
+            Set-Content (Join-Path (Split-Path $script:Transcript) 'agent-worker-mte.jsonl') @((New-Assignment), (New-Prose))
+            $payload = @{ session_id = 's1'; teammate_name = 'worker-mte'; transcript_path = $script:Lead } | ConvertTo-Json -Compress
             $r = Invoke-Gate $payload $script:State
             $r.ExitCode | Should -Be 0
             $r.Stderr | Should -BeNullOrEmpty

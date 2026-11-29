@@ -1,11 +1,14 @@
 <#
 .SYNOPSIS
-    TeammateIdle hook: make an agent-teams teammate deliver its report before it idles.
+    TeammateIdle hook: make an agent-teams teammate whose name ends in -mte deliver its
+    report before it idles.
 
 .DESCRIPTION
-    /impl teammates must report to the lead by SendMessage every turn. A teammate that ends
-    its turn in prose reaches nobody, so this hook is the enforcement. It runs when a
-    teammate is about to go idle and reads the teammate's own transcript. The payload's
+    Teammates named <something>-mte must report to the lead by SendMessage every turn. A
+    teammate that ends its turn in prose reaches nobody, so this hook is the enforcement.
+    Only a payload whose teammate_name ends in `-mte` (exact casing) is gated; every other
+    teammate idles untouched, with no transcript read and no state written. The hook runs
+    when a gated teammate is about to go idle and reads the teammate's own transcript. The payload's
     transcript_path is the lead session's, so the teammate's is derived from it:
     <dir of transcript_path>/<session_id>/subagents/agent-<agent_id>.jsonl. The first parsed
     entry's agentId must equal agent_id, otherwise the file is not trusted. If no SendMessage
@@ -21,13 +24,13 @@
 
     Pushbacks are capped at two per teammate per session. The counter lives in
     <StateRoot>/report-gate/<session_id>.json under the key
-    `<session_id>:<agent_id or teammate_name>`. A found report deletes the key. When the cap
+    `<session_id>:<agent_id>`. A found report deletes the key. When the cap
     is reached the value becomes -1, one line is written to stdout, and the script exits 0;
     a -1 key exits 0 silently from then on. The key is never deleted on give-up, otherwise
     the next idle would start the count over.
 
     The hook fails open: missing or unparsable input, a payload without session_id or
-    agent_id, a missing or oversized derived transcript, an agentId mismatch, a bad transcript
+    agent_id, a missing, empty or non-`-mte` teammate_name, a missing or oversized derived transcript, an agentId mismatch, a bad transcript
     line and any state-file error all exit 0.
 
 .PARAMETER InputJson
@@ -98,6 +101,13 @@ try
         exit 0
     }
     $key = "${sessionId}:$agentId"
+
+    # Only teammates named <something>-mte are gated; the match is case-sensitive.
+    $teammateName = [string] $payload.teammate_name
+    if (-not $teammateName.EndsWith('-mte', [StringComparison]::Ordinal))
+    {
+        exit 0
+    }
 
     # transcript_path is the lead's; the teammate's transcript lives beside it.
     $leadTranscript = [string] $payload.transcript_path
