@@ -307,6 +307,20 @@ Describe 'Get-PlanList' {
             (Invoke-List $f).Plans[0].Steps | Should -Be 4;
         }
 
+        It 'reads goal, steps and open questions past a Design section with a plantuml block' {
+            $f = New-Fixture;
+            New-PlanFile $f -Name 'p.md' -Goal 'draw the design.' -Steps 3 -OpenQuestions @('- which renderer?');
+            $path = Join-Path $f.PlanDir 'p.md';
+            $design = "## Decisions`n`n- one`n`n## Design`n`n``````plantuml`n@startuml`nAlice -> Bob : hi`n@enduml`n```````n`n## Steps";
+            (Get-Content -Raw -LiteralPath $path).Replace('## Steps', $design) | Set-Content -LiteralPath $path -NoNewline;
+
+            $plan = (Invoke-List $f).Plans[0];
+
+            $plan.Goal | Should -Be 'draw the design.';
+            $plan.Steps | Should -Be 3;
+            $plan.OpenQuestions | Should -Be 1;
+        }
+
         It 'counts unconsumed markers' {
             $f = New-Fixture;
             New-PlanFile $f -Name 'p.md' -Markers @('why not reuse the parser?', 'split this in two');
