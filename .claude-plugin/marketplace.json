@@ -17,6 +17,12 @@
       "description": "Test-driven development workflow: drive code changes through the red, green, refactor cycle, failing test first.",
       "source": "./tdd-workflow",
       "category": "workflow"
+    },
+    {
+      "name": "teamspark",
+      "description": "Skills and other support for the work of the SPARK team.",
+      "source": "./teamspark",
+      "category": "workflow"
     }
   ]
 }
