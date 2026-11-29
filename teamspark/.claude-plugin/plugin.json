@@ -1,0 +1,10 @@
+{
+  "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
+  "name": "teamspark",
+  "version": "0.1.0",
+  "description": "Skills and other support for the work of the SPARK team.",
+  "author": {
+    "name": "Kim Birkelund"
+  },
+  "keywords": ["spark", "team"]
+}
