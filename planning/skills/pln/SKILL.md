@@ -352,12 +352,12 @@ they bind `/impl` to. Each is a list item (`- Team: ...`), one per line; a plan
 in the old bare form is converted by the next save. Four are required, and the
 gate validates all four:
 
-- **`Team:`** — a list of member names. The work is always staffed by a team, so
-  this is not a choice about _whether_, only about how large. One implementer
-  per subsystem the steps touch, plus a verifier and a reviewer, capped by
-  `delegation.md`'s fan-out limit. Floor of three, and the three roles never
-  collapse into fewer — that independence is the only unbiased signal the run
-  has.
+- **`Team:`** — a list of member names, bare roles; you spawn each as
+  `<name>-mte`. The work is always staffed by a team, so this is not a choice
+  about _whether_, only about how large. One implementer per subsystem the steps
+  touch, plus a verifier and a reviewer, capped by `delegation.md`'s fan-out
+  limit. Floor of three, and the three roles never collapse into fewer — that
+  independence is the only unbiased signal the run has.
 - **`Parallel:`** — step groups that may run at once, or `none`. Yours to
   declare; see below.
 - **`Checkpoints:`** — when to stop for the user. **Defaults to `at end`**;
