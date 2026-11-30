@@ -31,20 +31,25 @@ then hold planning mode until the user runs `/impl`.
 5. **Send agents** to research open questions, resolve ambiguities, check
    assumptions the conversation treated as settled, check proposals against the
    code and propose alternatives before they are settled.
-6. **One plan or several.** Apply `../pln/references/splitting.md`; when it says
+6. **Work out the design**, going back to step 5 whenever it exposes a gap. When
+   the work changes structure, draw the `## Design` diagrams here, before the
+   prose: drawing is how the design gets worked out, and the prose is written
+   around the picture, not the other way round. See
+   `../pln/references/diagrams.md`.
+7. **One plan or several.** Apply `../pln/references/splitting.md`; when it says
    split, propose the parts in your reply before writing, and write one plan per
    part the user accepts. This includes merging into an existing plan — when
    what you are about to fold in makes that plan two pieces, propose carving it
    in two rather than growing it, and let the user decide.
-7. **Decide `Team:`, `Parallel:`, `Checkpoints:` and `Verify:`**, then write or
-   merge. Set `Status: PLANNING` and take `Updated:` from `date +%F` — run it,
-   never write the date from memory.
-8. **Commit the plan** with
+8. **Decide `Team:`, `Parallel:`, `Checkpoints:` and `Verify:`**, then write or
+   merge, with the diagrams in the same write. Set `Status: PLANNING` and take
+   `Updated:` from `date +%F` — run it, never write the date from memory.
+9. **Commit the plan** with
    `pwsh -File "${CLAUDE_PLUGIN_ROOT}/scripts/Save-Plan.ps1"`. Every write,
    without exception — see _Committing the plan_.
-9. **Surface it** if this call created the plan, or if the user asked to see it
-   — see _Surfacing the plan_.
-10. **Report** — what changed in the plan, what is still open, and which
+10. **Surface it** if this call created the plan, or if the user asked to see it
+    — see _Surfacing the plan_.
+11. **Report** — what changed in the plan, what is still open, and which
     execution choices you made and why. Your answer to a `∫∫...?∫∫` question
     belongs here in full.
 
@@ -184,9 +189,11 @@ what is still true. Then branch on what you found:
 - **No plan for this repository** — write it from the template below, at
   `NewPlanPath`.
 - **`Status: PLANNING`, same work** — revise in place. Rewrite only what
-  actually moved, and when a decision is superseded say so rather than deleting
-  it silently. Never regenerate the file from scratch: the wording already in
-  there is deliberate, often the user's own.
+  actually moved, revise a diagram in the same write as the steps and decisions
+  it depicts, keep `## Design` when it is there, and when a decision is
+  superseded say so rather than deleting it silently. Never regenerate the file
+  from scratch: the wording already in there is deliberate, often the user's
+  own.
 - **`Status: PLANNING`, different work** — this is a second plan, not a merge.
   Say that the existing plan is about something else, and write the new work to
   a new `NewPlanPath` rather than folding two pieces of work into one incoherent
@@ -265,7 +272,8 @@ context. It matters because you rewrite this file on every turn of the
 conversation.
 
 - `## Context` holds conclusions and `path:line` pointers. Never pasted code,
-  never an agent's report verbatim.
+  never an agent's report verbatim. A diagram in `## Design` is not pasted code;
+  it stands in for prose, so cut the prose it replaces rather than keeping both.
 - A settled decision is one line plus its reason.
 - When a section stops earning its space, cut it.
 
@@ -274,6 +282,15 @@ documentation someone reads next year. What changed is where it ends: it is not
 deleted when the work lands, it is left `DONE` in the plans repository, where
 its history says how the thinking got there. That is a reason to keep it a page,
 not a reason to write it for posterity.
+
+## Diagrams
+
+When the work adds, changes or removes a component, a type, or an interaction
+between them, draw it in `## Design`: a container diagram for components, a
+class diagram for types, a sequence diagram for one interaction. Otherwise leave
+the section out. Draw while working out the design, not after the prose is
+written. Notation, scope and the change markers are in
+`../pln/references/diagrams.md`.
 
 ## Template
 
@@ -297,6 +314,12 @@ Conclusions and `path:line` pointers only.
 
 Choices already settled, each with the reason. This is what stops the plan being
 re-litigated later.
+
+## Design
+
+Optional. Diagrams of the target design, drawn per
+`../pln/references/diagrams.md`. Omit the section when the work changes no
+structure.
 
 ## Steps
 
@@ -446,12 +469,14 @@ Only `/impl` leaves planning mode.
 
 ## Reporting back
 
-Step 10, and it has a shape. In a couple of lines, in your own words:
+Step 11, and it has a shape. In a couple of lines, in your own words:
 
 - **what changed in the plan** — the user should not have to diff the file to
   learn what you did;
 - **where it is**, on the call that created it: the plan's path, once. Not on
   every revision.
+- **which diagrams were added or changed**, when the plan has a `## Design`
+  section — and nothing about diagrams when it has none;
 - **what is still open** — anything under `## Open questions`, said plainly as a
   blocker on `/impl`;
 - **the execution choices** — the `Team:`, `Parallel:`, `Checkpoints:` and
