@@ -7,9 +7,10 @@ Skills and other support for the work of the SPARK team.
 The plugin records which `gitlab.com/tmsdk` issues a Claude Code session's work
 is progressing: one primary issue and any secondary ones, each from the time the
 work on it started. A switch in the middle of a session is kept. Only issues
-labelled `SPARK` are ever recorded. Nothing is posted to GitLab.
+labelled `SPARK` are ever recorded. After each turn the time spent is posted to
+those issues, see [Session time](#session-time).
 
-Hooks propose candidates; the skill decides.
+The candidate hook proposes issues; the skill decides.
 
 ### Hooks
 
@@ -20,6 +21,10 @@ Hooks propose candidates; the skill decides.
 - finds candidates in the prompt and in the name of the current git branch;
 - hints each candidate to the model once per session, and restates the tracked
   issues when a session starts with a tracked primary issue.
+
+`hooks.json` also registers `scripts/Publish-SessionTime.ps1` on `Stop`, run
+asynchronously. It is the only hook that posts, see
+[Session time](#session-time).
 
 A candidate counts as a reference in one of four forms:
 
@@ -90,6 +95,52 @@ means the time from there is untracked, and so is the time before the first
 `from`. Assignments stay sorted by `from`, and a new one removes every entry at
 or after its own `from`, which is how an earlier wrong call is corrected. A
 script keeps every property it does not own when it rewrites the file.
+
+## Session time
+
+After every turn, the `Stop` hook runs `scripts/Publish-SessionTime.ps1` in the
+background. It posts how the session's time was spent as a comment on each
+tracked issue, as whoever `glab` is authenticated as: one comment per session
+per issue, edited in place afterwards. Editing sends no notification. The time
+is recomputed from scratch from the transcript and the store on every run.
+
+### Categories
+
+`scripts/Measure-SessionTime.ps1` splits the time into three categories:
+
+- Claude working: from a human prompt to Claude's last turn end before the next
+  prompt. Time Claude spends waiting on its own background agents counts;
+- Reviewing: a gap between a turn end and the next prompt of at most 5 minutes;
+- Idle: a longer gap, counted in full.
+
+The gap after the last turn is not counted. A turn and the gap after it are
+credited whole to the primary issue in force when the turn ends. A turn that
+ends before the first assignment, or under `primary: null`, is credited to no
+issue. Time spent testing by hand is not detected and lands in the gaps.
+
+### The comments
+
+An issue that was primary at any time gets a table with the three categories, in
+whole minutes, and an `Also progressed` line naming the secondary issues of the
+assignments in which it was primary. An issue that was only ever secondary gets
+a short comment saying that the session also progressed it and naming the issues
+where its time is tracked.
+
+### Bookkeeping
+
+- `<state root>/sessions/<session id>.notes.json` maps each issue URL to the ID
+  and the body hash of its comment. A comment is edited only when the body
+  changed. A comment deleted on GitLab is posted again the next time its body
+  changes.
+- `<state root>/publish.log` gets one line for every failure. The hook always
+  exits 0, and a failure on one issue does not stop the others.
+- `<session id>.publish.lock` allows one run per session at a time. A run that
+  finds a fresh lock leaves a `.publish.pending` note, and the run holding the
+  lock then repeats its pass.
+
+A transcript is deleted after the retention period (`cleanupPeriodDays`, 30 by
+default). The time cannot be recomputed after that, and a missing transcript
+makes the run skip and leave existing comments alone.
 
 ## Install
 
