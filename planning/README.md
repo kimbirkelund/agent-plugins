@@ -64,14 +64,20 @@ as a background command that exits when the request has an event. The exit is
 the only thing that wakes the session. Unless an event ends the watch, `/fnsh`
 starts the watch again, then handles the events in the order printed. What was
 already emitted is kept in `fnsh-state.json` in the worktree's git directory, so
-a restarted watch repeats nothing. On GitHub a re-run of failed checks on the
-same head sha gives no new event.
+a restarted watch repeats nothing. A job that fails again after a re-run gives
+no new event, on either forge.
 
 - **A failed pipeline** is classified. A failure the branch's changes caused is
   fixed, verified with the plan's `Verify:` line, committed as a `fixup!` on the
   commit that introduced the code (or, when no branch commit did, the one that
   made the fix necessary), and pushed with a plain `git push`. An unrelated
-  failure is reported with its evidence and not fixed.
+  failure is reported with its evidence and not fixed. A failure shown, with
+  evidence, to be intermittent and independent of the branch's diff is judged
+  flaky: `/fnsh` may retry that job, once per job per head commit, unless
+  another failure in the same event is the branch's fault or the job has no job
+  id. The run summary gives the evidence, whether the job was retried, a
+  suggestion for investigating the flake and, after a retry, a reminder that a
+  repeat failure will not be reported, so the job is worth a look.
 - **Each review comment** gets a verdict with a reason: `required`,
   `correct-outside-plan`, `unclear` or `wrong`. Only `required` comments are
   fixed and pushed the same way. Every verdict goes to you in the session;
@@ -96,9 +102,10 @@ same head sha gives no new event.
   Then the `finish` hook runs.
 
 Each fix gets at most two rounds. `/fnsh` never writes to the plan, never
-squashes the `fixup!` commits, and writes nothing to the forge except
-`git push`. While the run is active, every turn ends with a numbered summary of
-everything handled since it started, with the pushed sha and time for each fix.
+squashes the `fixup!` commits, and writes nothing to the forge except `git push`
+and the retry of a job judged flaky. While the run is active, every turn ends
+with a numbered summary of everything handled since it started, with the pushed
+sha and time for each fix.
 
 `/fnsh` stops when the request is merged, closed or missing, or when you post a
 prompt: it stops the watch, answers, and names any event it received but did not
