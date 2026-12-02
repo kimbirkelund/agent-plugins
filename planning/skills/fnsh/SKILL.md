@@ -161,20 +161,43 @@ an active run with the run summary_ says.
 #### `pipeline-failed`
 
 Send the fixer the failed jobs (`Pipeline.FailedJobs`) and the target. It reads
-the jobs' logs and classifies the failure as one of:
+the jobs' logs and classifies each failure as one of:
 
 - **caused by the branch** — by the branch's changes, the diff from the merge
   base with `Request.Target`.
-- **unrelated** — infrastructure, flaky, or failing on the target as well.
+- **flaky** — a kind of unrelated failure, allowed only with evidence that it is
+  intermittent and does not depend on the branch's diff. The fixer's report
+  carries the decisive log line, the reasoning from it, and one concrete
+  suggestion for investigating the flake.
+- **unrelated** — infrastructure, or failing on the target as well, or any
+  failure without the evidence the flaky class needs.
 
 Unrelated: report the evidence the fixer gives, and fix nothing. Caused by the
 branch: the fixer fixes, the verifier runs `Verify:`, you commit a `fixup!` and
 push (see _Committing and pushing_).
 
+**Flaky.** Without the evidence the failure is plain unrelated. The suggestion
+in a flaky report is concrete, for example the job's history on the target
+branch, the test to run in a loop, or the runner or service to check.
+
+You may retry a job judged flaky, once per job per head commit. A retry creates
+a new job `Id` on both forges, so key your retries by the job's `Name` plus the
+head sha, never by `Id`, and keep them in the run's item list. Retry with
+`gh run rerun --job <Id>` on GitHub or `glab ci retry <Id>` on GitLab, where
+`Id` is the job's `Id` in `Pipeline.FailedJobs`. Do not retry when:
+
+- `Id` is null (a GitHub status or non-Actions check has no job id).
+- another failed job in the same event is caused by the branch: the fix push
+  starts a new pipeline anyway.
+- the job was already retried on this head commit: a second failure is evidence
+  against flakiness.
+
 On GitHub there is no pipeline id: `Pipeline.Id` is the head sha, and the event
-fires once per head sha, after all checks finish. A manual re-run of the checks
-that fails again on the same sha gives no new event. Say so when you report an
-unrelated GitHub failure, since a re-run is the usual next move.
+fires once per head sha, after all checks finish. On GitLab the event fires once
+per pipeline id, and a job retry keeps that id. On both forges, a job that fails
+again after a re-run, whether fnsh retried it or the user did, gives no new
+event. Say so when you report an unrelated failure you did not retry, since a
+re-run is the usual next move.
 
 #### `comments`
 
@@ -329,6 +352,16 @@ is behind. Each item says:
 - when it was pushed, with the time from `date` and the pushed sha, or that it
   is not pushed.
 
+A job judged flaky is one item per job. Its item replaces the fixed and pushed
+bullets above with:
+
+- the job's name and URL;
+- the evidence for the judgement;
+- whether you retried it, and when, or why you did not;
+- the suggestion for investigating the flake;
+- when you retried it, that a repeat failure will not be reported, so the job is
+  worth a look.
+
 An item keeps its number for the whole run and new items take the next number,
 so the user can ask about "item 3". The list is session state: a new `/fnsh`
 starts again at 1. An event still in progress is an item too, marked as in
@@ -373,8 +406,10 @@ You do every commit, rebase and push; members never do.
   the code, or, when no branch commit did, on the branch commit that made the
   fix necessary.
 - **No forge writes.** Neither you nor a member posts, comments, replies,
-  resolves, approves, merges or closes anything on the forge. The only write is
-  `git push`. Verdicts on review comments go to the user in this session.
+  resolves, approves, merges or closes anything on the forge. The only writes
+  are `git push` and, by you alone, the retry of a job judged flaky (see
+  `pipeline-failed`). Members never write to the forge. Verdicts on review
+  comments go to the user in this session.
 - **No force push.** Never `--force`, `--force-with-lease`, `-f` or a `+`
   refspec. After a rebase for `conflict` or `behind` the user pushes, and fixes
   made before that stay local.
