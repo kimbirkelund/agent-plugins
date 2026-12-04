@@ -15,6 +15,9 @@
     the current assignment is dropped; the rest are added to `hinted` and printed as
     `additionalContext`. On SessionStart with a tracked primary issue, one line restates it.
 
+    The hook does nothing in a working directory whose `origin` remote is not a gitlab.com/tmsdk
+    project, unless the session already has a store: no store is created and nothing is printed.
+
     No network calls. Always exits 0; any error, a malformed payload or a missing state root
     produces no output.
 
@@ -153,6 +156,14 @@ try
     $storeFile = Join-Path (Join-Path $StateRoot 'sessions') "$safeSession.json";
     $now = Get-UtcNow;
 
+    # The session's project, from the origin remote. The configured URL is read, not
+    # `remote get-url`, which applies url.<base>.insteadOf rewrites such as SSH host aliases.
+    $project = ConvertTo-ProjectPath (Invoke-Git $cwd @('config', '--get', 'remote.origin.url'));
+    if (-not $project -and -not (Test-Path -LiteralPath $storeFile))
+    {
+        exit 0;
+    }
+
     # A store that exists but cannot be read throws, so it is never overwritten.
     $store = @{};
     if (Test-Path -LiteralPath $storeFile)
@@ -190,10 +201,6 @@ try
     {
         $tracked = @(@($current['primary']) + @($current['secondary']) | Where-Object { $_ });
     }
-
-    # The session's project, from the origin remote. The configured URL is read, not
-    # `remote get-url`, which applies url.<base>.insteadOf rewrites such as SSH host aliases.
-    $project = ConvertTo-ProjectPath (Invoke-Git $cwd @('config', '--get', 'remote.origin.url'));
 
     $candidates = [System.Collections.Generic.List[object]]::new();
 
