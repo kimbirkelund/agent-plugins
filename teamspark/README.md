@@ -18,6 +18,7 @@ The candidate hook proposes issues; the skill decides.
 `UserPromptSubmit`. It makes no network calls and always exits 0. It:
 
 - creates or updates the session's store, appending the time of every prompt;
+  see below for when it does nothing at all;
 - finds candidates in the prompt and in the name of the current git branch;
 - hints each candidate to the model once per session, and restates the tracked
   issues when a session starts with a tracked primary issue.
@@ -35,12 +36,19 @@ A candidate counts as a reference in one of four forms:
   `https://gitlab.com/tmsdk/<project path>/-/merge_requests/<iid>`;
 - a short merge request reference, `!1234`.
 
+In a working directory whose `origin` remote is not a `gitlab.com/tmsdk`
+project, the hook does nothing and creates no store, unless the session already
+has one. So a session that starts outside such a project gets no store and no
+hints from the hook, whatever form a reference in its prompts takes. Once a
+store exists, the hook keeps working from any directory.
+
 A short reference may carry a project path, as in `tmsdk/example/app#1234`. A
 bare one is read against the `origin` remote of the session's working directory
 and is ignored when that is not a `gitlab.com/tmsdk` project. A branch named
 `<digits>-...` in such a project is a candidate for the issue with that number.
 Host and group match in any casing, and the canonical project path is
-lower-case.
+lower-case. A project path works outside a tmsdk repository only in a session
+that already has a store.
 
 ### Skill
 
@@ -66,10 +74,11 @@ again later.
 
 ### The store
 
-One file per session: `<state root>/sessions/<session id>.json`. The state root
-is `$CLAUDE_PLUGIN_DATA`, which survives plugin updates; there is no fallback.
-Without it the hooks do nothing and `Set-TrackedIssue.ps1` throws. The session
-ID is reduced to `[A-Za-z0-9_-]` in the file name.
+One file per session: `<state root>/sessions/<session id>.json`. The candidate
+hook creates it in a tmsdk repository, and `Set-TrackedIssue.ps1` can create it
+too. The state root is `$CLAUDE_PLUGIN_DATA`, which survives plugin updates;
+there is no fallback. Without it the hooks do nothing and `Set-TrackedIssue.ps1`
+throws. The session ID is reduced to `[A-Za-z0-9_-]` in the file name.
 
 ```json
 {
