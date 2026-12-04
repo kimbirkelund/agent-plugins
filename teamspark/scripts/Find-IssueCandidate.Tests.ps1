@@ -151,9 +151,10 @@ Describe 'Find-IssueCandidate' {
             Invoke-Hook -EventName SessionStart -Cwd $repo | Should -BeNullOrEmpty;
         }
 
-        It 'gives nothing for a remote in another group' {
+        It 'gives nothing and writes no store for a remote in another group' {
             $repo = New-Repo -Name 'other' -Branch '123-fix' -Remote 'git@gitlab.com:other/app.git';
             Invoke-Hook -EventName SessionStart -Cwd $repo | Should -BeNullOrEmpty;
+            Test-Path (Join-Path $TestDrive 'state' 'sessions' 'sess-1.json') | Should -BeFalse;
         }
 
         It 'gives nothing for another host' {
@@ -161,11 +162,11 @@ Describe 'Find-IssueCandidate' {
             Invoke-Hook -EventName SessionStart -Cwd $repo | Should -BeNullOrEmpty;
         }
 
-        It 'gives nothing and still writes the store when cwd is not a repository' {
+        It 'gives nothing and writes no store when cwd is not a repository' {
             $plain = Join-Path $TestDrive 'not-a-repo';
             New-Item -ItemType Directory -Force -Path $plain | Out-Null;
             Invoke-Hook -EventName SessionStart -Cwd $plain | Should -BeNullOrEmpty;
-            (Get-Store).cwd | Should -Be $plain;
+            Test-Path (Join-Path $TestDrive 'state' 'sessions' 'sess-1.json') | Should -BeFalse;
         }
 
         It 'gives nothing when cwd does not exist' {
@@ -187,11 +188,11 @@ Describe 'Find-IssueCandidate' {
             $ctx | Should -Match 'resolves a merge request to its issues';
         }
 
-        It 'accepts a project path with no repository' {
+        It 'gives nothing and writes no store for a project path with no repository' {
             $plain = Join-Path $TestDrive 'norepo';
             New-Item -ItemType Directory -Force -Path $plain | Out-Null;
-            $ctx = Get-Context (Invoke-Hook -Prompt 'look at tmsdk/example/app#12' -Cwd $plain);
-            $ctx | Should -Match 'https://gitlab.com/tmsdk/example/app/-/issues/12';
+            Invoke-Hook -Prompt 'look at tmsdk/example/app#12' -Cwd $plain | Should -BeNullOrEmpty;
+            Test-Path (Join-Path $TestDrive 'state' 'sessions' 'sess-1.json') | Should -BeFalse;
         }
 
         It 'accepts a project path on a merge request' {
@@ -255,6 +256,38 @@ Describe 'Find-IssueCandidate' {
         It 'reads an SSH remote with a port' {
             $repo = New-Repo -Name 'port' -Branch '6-x' -Remote 'ssh://git@gitlab.com:22/tmsdk/example/app.git';
             Get-Context (Invoke-Hook -EventName SessionStart -Cwd $repo) | Should -Match 'tmsdk/example/app/-/issues/6\b';
+        }
+    }
+
+    Context 'outside a tmsdk project' {
+        BeforeEach {
+            $script:Other = New-Repo -Name 'elsewhere' -Branch '5-x' -Remote 'git@gitlab.com:other/app.git';
+            $script:StoreFile = Join-Path $TestDrive 'state' 'sessions' 'sess-1.json';
+        }
+
+        It 'creates no store on SessionStart' {
+            Invoke-Hook -EventName SessionStart -Cwd $script:Other | Should -BeNullOrEmpty;
+            Test-Path $script:StoreFile | Should -BeFalse;
+        }
+
+        It 'creates no store on UserPromptSubmit' {
+            Invoke-Hook -Prompt 'hello' -Cwd $script:Other | Should -BeNullOrEmpty;
+            Test-Path $script:StoreFile | Should -BeFalse;
+        }
+
+        It 'creates no store and no hint for a full tmsdk issue URL' {
+            Invoke-Hook -Prompt 'see https://gitlab.com/tmsdk/example/app/-/issues/5' -Cwd $script:Other | Should -BeNullOrEmpty;
+            Test-Path $script:StoreFile | Should -BeFalse;
+        }
+
+        It 'keeps working from a non-tmsdk directory once the session has a store' {
+            Invoke-Hook -Prompt 'first' -Cwd $script:Repo | Out-Null;
+            Test-Path $script:StoreFile | Should -BeTrue;
+            $ctx = Get-Context (Invoke-Hook -Prompt 'now https://gitlab.com/tmsdk/example/app/-/issues/5' -Cwd $script:Other);
+            $ctx | Should -Match 'https://gitlab.com/tmsdk/example/app/-/issues/5';
+            $store = Get-Store;
+            @($store.prompts).Count | Should -Be 2;
+            $store.cwd | Should -Be $script:Other;
         }
     }
 
