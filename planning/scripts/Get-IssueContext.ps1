@@ -29,12 +29,11 @@
     ~/.config/claude-planning/config.json:
 
       {
-        "issueTracker": "gitlab",
-        "surface": { "skill": "show-me" }
+        "issueTracker": "gitlab"
       }
 
-    `issueTracker` is the only key this script looks at itself; `surface` is read by
-    calling Get-PlanContext.ps1, whose Surface field is passed through unchanged.
+    `issueTracker` is the only key this script looks at. Other keys in the file, such as
+    `surface`, belong to Get-PlanContext.ps1 and are not part of this script's output.
 
 .PARAMETER Path
     Work tree to resolve the context for. Defaults to the current directory.
@@ -161,5 +160,4 @@ $cliAvailable = if ($cli) { [bool](Get-Command $cli -ErrorAction SilentlyContinu
     Cli          = $cli
     CliAvailable = $cliAvailable
     ConfigPath   = $planContext.ConfigPath
-    Surface      = $planContext.Surface
-} | ConvertTo-Json -Depth 5
+} | ConvertTo-Json
