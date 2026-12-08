@@ -8,7 +8,7 @@ Plan-driven workflow. Eight commands and the scripts behind them:
 | `/oimpl`       | Validates the plan, creates the worktree, writes it into the plan, and opens an interactive session there. Does not run the plan.                                                                                                                                                         |
 | `/impl`        | Runs the plan unattended in that session with a delegated team, from the gate to `DONE`. Lands one commit per step and records any divergence from the plan under `## Divergences` in the plan. Creates the branch itself when run directly on a plan without one.                        |
 | `/fnsh`        | Stays with a `DONE` plan's PR or MR until it is merged: fixes failures and required review comments the branch caused with pushed `fixup!` commits, reports the rest, rebases on a conflict with the default branch, and after the merge removes the worktree and runs the `finish` hook. |
-| `/ipln`        | Same conversation as `/pln`, but the deliverable is issues in this repository's own tracker — drafted locally, shown for review, posted only on an explicit go-ahead.                                                                                                                     |
+| `/ipln`        | Same conversation as `/pln`, but the deliverable is issues in this repository's own tracker — filed as soon as the text is worked out, then opened in the browser; changes are asked for in the conversation.                                                                             |
 | `/migrate-pln` | Moves an old working-tree `PLAN.md` into the plans repository, in the current format. One-shot, per plan.                                                                                                                                                                                 |
 | `/rewrt`       | Consumes `∫∫...∫∫` marker notes written into files.                                                                                                                                                                                                                                       |
 | `/list-plns`   | Lists this repository's plans — unfinished by default, in flight last, each with the letter `/pln` and `/oimpl` accept as a selector. Read-only.                                                                                                                                          |
@@ -118,8 +118,8 @@ the watch, which starts a new run and a new summary.
 `/ipln` files into the tracker of the repository you are working in, so it has
 to know which one that is. `scripts/Get-IssueContext.ps1` is the only thing that
 decides, and it prints one JSON object with `Tracker`, the `Cli` that talks to
-it, `CliAvailable`, and the repository facts and `surface` hook it gets from
-`Get-PlanContext.ps1`. `/ipln` runs it once per invocation.
+it, `CliAvailable`, and the repository facts it gets from `Get-PlanContext.ps1`.
+`/ipln` runs it once per invocation.
 
 Detection is in order:
 
@@ -138,10 +138,16 @@ Detection is in order:
 3. **Otherwise `unknown`**, and `/ipln` asks you which tracker it is rather than
    guessing.
 
-Drafts are files in the scratchpad, one per issue, put in front of you with the
-`surface` hook. Nothing is written into the repository and nothing is written
-into the plans repository — the issue is the durable record. Posting is a
-separate act that needs an explicit go-ahead after the drafts have been shown.
+Invoking `/ipln` is the instruction to file. With several issues it first
+proposes the split and waits for you to settle the boundaries; with one it does
+not stop at all. It creates the issues in order, links siblings under
+`Related issues`, and opens each one in the browser with
+`gh issue view <number> --web` or `glab issue view <number> --web`, so what you
+review is the real issue. Ask for changes in the conversation; each is applied
+to the issue with `gh issue edit` or `glab issue update`, and nothing is edited
+unasked. The body passes through a scratchpad file only because the CLIs need
+one. Nothing is written into the repository and nothing is written into the
+plans repository — the issue is the durable record.
 
 ## One writer at a time, and the remote
 
@@ -203,8 +209,7 @@ all, leaves the tracker `unknown` and `/ipln` asks.
 
 Invoked when `/pln` **creates** a plan, when `/impl` is about to run one — at
 the start of every call, resumes included — and whenever you ask to see one. Not
-on every `/pln` revision. `/ipln` uses the same hook for its issue drafts, and
-does surface those on every revision — they are the only copy there is.
+on every `/pln` revision.
 
 ### `worktree` — how the branch or worktree for the work gets made
 
