@@ -51,12 +51,13 @@ BeforeAll {
         }
     }
 
-    function Write-Plan($Fixture, [string]$Name, [string]$Title, [string]$Branch, [string]$Status = 'PLANNING', [switch]$ListForm, [string]$StacksOn)
+    function Write-Plan($Fixture, [string]$Name, [string]$Title, [string]$Branch, [string]$Status = 'PLANNING', [switch]$ListForm, [string]$StacksOn, [string]$StartsFrom)
     {
         $m = if ($ListForm) { '- ' } else { '' };
         $lines = @("# Plan: $Title", '', "${m}Status: $Status");
         if ($Branch) { $lines += "${m}Branch: $Branch" }
         if ($StacksOn) { $lines += "${m}Stacks-on: $StacksOn" }
+        if ($StartsFrom) { $lines += "${m}Starts-from: $StartsFrom" }
         $path = Join-Path $Fixture.PlanDir $Name;
         $lines | Set-Content -LiteralPath $path;
         return (Resolve-Path -LiteralPath $path).Path;
@@ -84,6 +85,47 @@ Describe 'Resolve-PlanBranch' {
         {
             Set-Item -Path "env:$name" -Value $script:SavedEnv[$name] -ErrorAction SilentlyContinue;
             if ($null -eq $script:SavedEnv[$name]) { Remove-Item -Path "env:$name" -ErrorAction SilentlyContinue }
+        }
+    }
+
+    Context 'Starts-from' {
+        It 'throws when the plan has both Starts-from and Stacks-on' {
+            Write-Plan $script:Fx 'owner.md' 'Owner' 'feat' 'DONE' | Out-Null;
+            $plan = Write-Plan $script:Fx 'a.md' 'Alpha' $null -StacksOn 'owner.md' -StartsFrom 'dev';
+
+            { Invoke-Resolve $script:Fx $plan } | Should -Throw '*cannot be combined*/pln*';
+        }
+
+        It 'throws on both items even when the owner does not exist' {
+            $plan = Write-Plan $script:Fx 'a.md' 'Alpha' $null -StacksOn 'gone.md' -StartsFrom 'dev' -ListForm;
+
+            { Invoke-Resolve $script:Fx $plan } | Should -Throw '*cannot be combined*';
+        }
+
+        It 'throws on both items when the caller proposes a branch' {
+            $plan = Write-Plan $script:Fx 'a.md' 'Alpha' $null -StacksOn 'owner.md' -StartsFrom 'dev';
+
+            { Invoke-Resolve $script:Fx $plan 'feat' } | Should -Throw '*cannot be combined*';
+        }
+
+        It 'leaves mode new unchanged' {
+            $plan = Write-Plan $script:Fx 'a.md' 'Alpha' $null -StartsFrom 'dev';
+
+            $r = Invoke-Resolve $script:Fx $plan;
+
+            $r.Mode | Should -Be 'new';
+            $r.Branch | Should -BeNullOrEmpty;
+        }
+
+        It 'leaves mode existing unchanged' {
+            git -C $script:Fx.RepoRoot switch --quiet -c feat;
+            $plan = Write-Plan $script:Fx 'a.md' 'Alpha' 'feat' -StartsFrom 'dev';
+
+            $r = Invoke-Resolve $script:Fx $plan;
+
+            $r.Mode | Should -Be 'existing';
+            $r.Branch | Should -Be 'feat';
+            $r.Path | Should -Be $script:Fx.RepoRoot;
         }
     }
 
