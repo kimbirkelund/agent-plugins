@@ -27,6 +27,9 @@
     still have none, and no other plan may already name the branch. The answer is Mode
     `new` with the branch.
 
+    A `Starts-from:` line is read here only to refuse it together with `Stacks-on:`; it does
+    not change the answer otherwise.
+
     Every refusal is a throw that names the plan file and the offending branch.
 
 .PARAMETER Plan
@@ -81,10 +84,18 @@ function Write-Result([string]$Mode, [string]$ResultBranch, [string]$ResultPath)
 # Same header read as Get-PlanContext.ps1: the top of the file, first `Branch:` line (bare or list item).
 $planBranch = $null;
 $stacksOn = $null;
+$startsFrom = $null;
 foreach ($line in (Get-Content -LiteralPath $planPath -TotalCount 20))
 {
     if (-not $planBranch -and $line -match '^(?:[-*+]\s+)?Branch:\s*(\S+)') { $planBranch = $Matches[1] }
     elseif (-not $stacksOn -and $line -match '^(?:[-*+]\s+)?Stacks-on:\s*(\S+)') { $stacksOn = $Matches[1] }
+    elseif (-not $startsFrom -and $line -match '^(?:[-*+]\s+)?Starts-from:\s*(\S+)') { $startsFrom = $Matches[1] }
+}
+
+# Stacking continues an existing branch, so there is no start point to apply.
+if ($startsFrom -and $stacksOn)
+{
+    throw "Plan '$planPath' has both 'Starts-from: $startsFrom' and 'Stacks-on: $stacksOn'; the two cannot be combined. Fix the plan with /pln.";
 }
 
 $context = & (Join-Path $PSScriptRoot 'Get-PlanContext.ps1') -Path $repoRootPath | ConvertFrom-Json;

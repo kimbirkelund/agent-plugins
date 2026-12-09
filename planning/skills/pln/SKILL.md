@@ -87,7 +87,8 @@ JSON object:
   - `branch` — a plan's `Branch:` line is the checked-out branch. Exact; this is
     the normal case once `/impl` has made a branch.
   - `only-active` — no `Branch:` matched, and exactly one plan is `PLANNING` or
-    `IMPLEMENTING`. The normal case while planning on the default branch.
+    `IMPLEMENTING`. The normal case while planning, before `/impl` has made a
+    branch.
   - `ambiguous` — several plans could be meant. **Do not pick one.** List the
     candidates with their titles and statuses, ask which, and stop.
   - `none` — this repository has no plan yet, so you are writing the first one.
@@ -355,9 +356,9 @@ so the file has to say which one that is; take it from `RepoRoot`.
 Two more lines appear later and are **not yours to write, only to preserve**:
 `Branch:`, the branch or worktree the work lands on, written by `/oimpl` or by
 `/impl` when it finds a plan without one; and `Base:`, the sha `/impl`'s fixup
-roll-up rebases against. Never write either yourself — you are planning on the
-default branch and there is no branch yet — and never drop them when revising a
-plan that is already in flight.
+roll-up rebases against. Never write either yourself — the work has no branch of
+its own yet, and `/oimpl` or `/impl` records them — and never drop them when
+revising a plan that is already in flight.
 
 A third line, `Stacks-on:`, is yours to write, and only on the user's explicit
 request to stack this plan on the branch of a named `DONE` plan. Its value is
@@ -365,6 +366,13 @@ that plan's file name, taken from what the user named; never infer it from topic
 overlap or from which plans exist. `/impl` and `/oimpl` then continue the
 owner's branch instead of making a fresh one. Preserve it on every later
 revision, as you do `Branch:` and `Base:`.
+
+A fourth line, `Starts-from:`, is yours to write, and only on the user's
+explicit request to base the work on a named branch. Its value is that branch
+name as the user gave it; never infer it from the branches that exist or from
+the plan's topic, and never write it together with `Stacks-on:`. `/impl` puts
+the plan's branch on that branch before it records `Base:`. Preserve it on every
+later revision, as you do `Branch:` and `Base:`.
 
 ## The `## How to execute plan` section
 

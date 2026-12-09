@@ -44,7 +44,7 @@ its `SKILL.md`.
 ```
 you find the plan ─> show it ─> provenance ─> gate ─> branch ─> per group: implement ─> per step: verify ─> you commit ─> roll up ─> you record
                                      │          │        │                                                                             │
-                                     │          │        └─ worktree hook, Branch: and Base: recorded before the first step             │
+                                     │          │        └─ worktree hook, start point, Branch: and Base: recorded before the first step │
                                      │          ├─ at seams: review ─> obvious fixes as `fixup!`, judgement calls to `## Divergences`   │
                                      │          └─ fails: refuse, name what is missing, send them to /pln                              │
                                      └─ you planned it? warn, recommend a fresh session, user decides    every plan write ─> Save-Plan ─┘
@@ -60,7 +60,8 @@ nothing beside the code to open. Run
 - **`branch`** — a plan's `Branch:` item is the checked-out branch. This is the
   resume case: you are in the worktree a previous run made.
 - **`only-active`** — one plan is `PLANNING` or `IMPLEMENTING` and no branch
-  matched. The normal first run, on the default branch.
+  matched. The normal first run, on the default branch or on the start branch
+  the plan names.
 - **`ambiguous`** — several plans could be meant. **Do not pick one and do not
   start.** List the candidates with their titles, statuses and branches, ask
   which, and stop.
@@ -201,11 +202,12 @@ session is running, not about the plan, and `/pln` would not change it.
 
 ## Gate passed: make the branch
 
-`/pln` plans on the default branch and never creates anything, so the work needs
-somewhere to land before the first step and before `Base:`. Usually it already
-has one: `/oimpl` is the normal way this session was opened, and it made the
-worktree and wrote `Branch:` before starting you. This section is what happens
-when it did not — you were run directly.
+`/pln` plans on the default branch or on the start branch the plan names, and
+never creates anything, so the work needs somewhere to land before the first
+step and before `Base:`. Usually it already has one: `/oimpl` is the normal way
+this session was opened, and it made the worktree and wrote `Branch:` before
+starting you. This section is what happens when it did not — you were run
+directly.
 
 1. **If the plan already has a `Branch:` item**, the work already has a home —
    `/oimpl` made it, or a previous run did — and the gate has already confirmed
@@ -253,6 +255,22 @@ when it did not — you were run directly.
 The slug is yours to derive and it is not a decision worth deliberating: the
 plan's title, lowercased and hyphenated. The hook names the branch; you name the
 work.
+
+## Confirm the start point
+
+Once the branch is made or validated, and before `Base:` is written, run this
+from the work tree, on every start:
+
+```pwsh
+pwsh -File "${CLAUDE_PLUGIN_ROOT}/scripts/Set-PlanStartPoint.ps1" -Plan <absolute plan path>
+```
+
+It prints an `Action`: `absent`, `started`, `current` or `moved`. If it throws,
+treat it like a gate failure: stop, write nothing more to the plan (no `Base:`,
+no `Status:` change) and relay its message verbatim. It refuses to move the
+default branch itself: on the default branch with a start point to apply, it
+throws and says to make a feature branch first. Report `moved` in the final
+report's branch line.
 
 ## Execute
 

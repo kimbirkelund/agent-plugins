@@ -50,6 +50,19 @@ refuses a branch another plan owns, except that a plan with `Stacks-on:` naming
 a `DONE` plan continues that plan's branch. The skills call them rather than
 deriving paths, and every script has Pester tests beside it.
 
+A plan can also carry `Starts-from:`, a branch name `/pln` writes only when the
+user asks to base the work on that branch, never together with `Stacks-on:`. On
+every start `/impl` runs `scripts/Set-PlanStartPoint.ps1` after the branch
+exists and before it records `Base:`: a branch with no commits of its own is
+moved to the start branch's tip, a branch that already contains it is left
+alone, and once `Base:` exists the branch is not touched. It refuses, and the
+run stops, for example when the branch has commits of its own without the start
+tip, when a move is needed and the tree is dirty or the checked-out branch is
+the default branch, when HEAD is detached, when the start branch cannot be found
+or its local and `origin` refs have diverged, or when the plan also carries
+`Stacks-on:`. The worktree hook is not involved: it makes the branch, and the
+start point is applied to it afterwards.
+
 ## `/fnsh` shepherds the request to merge
 
 Run `/fnsh` in a plan's worktree once `/impl` has set `Status: DONE` and the

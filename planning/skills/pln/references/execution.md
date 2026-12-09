@@ -226,19 +226,20 @@ Three consequences the two halves have to agree on:
 The header block is a list, one item per field, and each item has one owner. A
 plan in the old bare form (`Status: ...`) is converted by the next save:
 
-| Item         | Written by                        | Meaning                                                          |
-| ------------ | --------------------------------- | ---------------------------------------------------------------- |
-| `Status:`    | both, per the table below         | Where the plan is in its life.                                   |
-| `Updated:`   | `/pln`, on every write            | Date of the last planning change, from `date +%F`.               |
-| `Repo:`      | `/pln`, once at creation          | The repository the plan is about. The file no longer sits in it. |
-| `Branch:`    | `/oimpl`, or `/impl` run directly | Where the work lands. Also how a fresh `/impl` finds this plan.  |
-| `Base:`      | `/impl`, before the first commit  | The `git rebase --autosquash` target for rolled-up fixups.       |
-| `Stacks-on:` | `/pln`, only when the user asks   | File name of a `DONE` plan whose branch this plan continues.     |
+| Item           | Written by                        | Meaning                                                                 |
+| -------------- | --------------------------------- | ----------------------------------------------------------------------- |
+| `Status:`      | both, per the table below         | Where the plan is in its life.                                          |
+| `Updated:`     | `/pln`, on every write            | Date of the last planning change, from `date +%F`.                      |
+| `Repo:`        | `/pln`, once at creation          | The repository the plan is about. The file no longer sits in it.        |
+| `Branch:`      | `/oimpl`, or `/impl` run directly | Where the work lands. Also how a fresh `/impl` finds this plan.         |
+| `Base:`        | `/impl`, before the first commit  | The `git rebase --autosquash` target for rolled-up fixups.              |
+| `Stacks-on:`   | `/pln`, only when the user asks   | File name of a `DONE` plan whose branch this plan continues.            |
+| `Starts-from:` | `/pln`, only when the user asks   | The branch `/impl` puts the plan's branch on before it records `Base:`. |
 
-`/pln` never writes `Branch:` or `Base:` and never drops them, or `Stacks-on:`,
-when revising a plan that is already in flight. `/impl` and `/oimpl` never write
-`Repo:`, and `/oimpl` writes neither `Base:` nor `Status:` — when it is done the
-run still has not started.
+`/pln` never writes `Branch:` or `Base:` and never drops them, or `Stacks-on:`
+or `Starts-from:`, when revising a plan that is already in flight. `/impl` and
+`/oimpl` never write `Repo:`, and `/oimpl` writes neither `Base:` nor `Status:`
+— when it is done the run still has not started.
 
 One section of the body has the same ownership. **`## Divergences` belongs to
 `/impl`.** It is created on the first divergence, holds one bullet per entry,
@@ -276,9 +277,11 @@ observable outcome, or the literal `none`. When the plan has a `Branch:` item,
 the checked-out branch must be that branch. When it has a `Stacks-on:` item and
 no `Branch:` yet, `Resolve-PlanBranch.ps1` — not this gate — enforces, while the
 branch is being chosen, that the owner exists, is `DONE` and has a `Branch:`,
-and that the branch chosen is the owner's. A `Team:` missing a role fails and
-the refusal says which — a plan must never silently become "whatever the model
-felt like".
+and that the branch chosen is the owner's. Likewise a `Starts-from:` item is
+enforced by `Set-PlanStartPoint.ps1`, run after the branch is made or validated
+and before `Base:` is written — not by this gate. A `Team:` missing a role fails
+and the refusal says which — a plan must never silently become "whatever the
+model felt like".
 
 Two things also refuse on their own: an unconsumed `∫∫...∫∫` marker, which is
 the user's own input waiting to be handled, and anything standing under
