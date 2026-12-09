@@ -392,18 +392,17 @@ Describe 'Get-IssueContext' {
             $context.ConfigPath | Should -Be $f.ConfigPath;
         }
 
-        It 'reads a surface hook the same way Get-PlanContext does' {
+        It 'has no Surface property when config sets <Name>' -ForEach @(
+            @{ Name = 'a surface hook'; Json = '{ "surface": { "skill": "show-me" } }' }
+            @{ Name = 'no surface hook'; Json = '{ "issueTracker": "github" }' }
+        ) {
             $f = New-Fixture -NoOrigin;
-            Set-IssueConfig $f '{ "surface": { "skill": "show-me" } }';
+            Set-IssueConfig $f $Json;
 
-            (Invoke-Context $f).Surface.Skill | Should -Be 'show-me';
-        }
+            $names = (Invoke-Context $f).PSObject.Properties.Name;
 
-        It 'reports an unconfigured surface hook as absent' {
-            $f = New-Fixture -NoOrigin;
-            Set-IssueConfig $f '{ "issueTracker": "github" }';
-
-            (Invoke-Context $f).Surface | Should -BeNullOrEmpty;
+            $names | Should -Contain 'Tracker';
+            $names | Should -Not -Contain 'Surface';
         }
 
         It 'throws outside a git work tree' {
