@@ -64,6 +64,14 @@ if [ -f "$GLAB_STUB_DIR/$key.json" ]; then /bin/cat "$GLAB_STUB_DIR/$key.json"; 
         Set-Endpoint $Fixture "projects/$($script:ApiProject)/merge_requests/$Iid" '{"source_branch":"feature"}';
     }
 
+    # The merge request lookup of a branch answers with one merge request, or none.
+    function script:Set-BranchMergeRequest
+    {
+        param($Fixture, [int] $Iid = 0, [string] $Branch = 'feature')
+        $body = if ($Iid -gt 0) { "[{`"web_url`":`"$(Get-Url $Iid 'merge_requests')`"}]" } else { '[]' };
+        Set-Endpoint $Fixture "projects/$($script:ApiProject)/merge_requests?source_branch=$Branch&order_by=updated_at&per_page=1" $body;
+    }
+
     function script:Get-Calls
     {
         param($Fixture)
@@ -114,6 +122,7 @@ if [ -f "$GLAB_STUB_DIR/$key.json" ]; then /bin/cat "$GLAB_STUB_DIR/$key.json"; 
     function script:New-Repo
     {
         param($Fixture, [string[]] $Messages = @(), [string] $Branch = 'feature')
+        Set-BranchMergeRequest $Fixture;
         $bare = Join-Path $Fixture.Dir 'origin.git';
         New-Item -ItemType Directory -Path $Fixture.Repo | Out-Null;
         & git init -q --bare -b main $bare 2>&1 | Out-Null;
@@ -130,8 +139,8 @@ if [ -f "$GLAB_STUB_DIR/$key.json" ]; then /bin/cat "$GLAB_STUB_DIR/$key.json"; 
 
     function script:Invoke-Discovery
     {
-        param($Fixture, [switch] $NoCwd)
-        $arguments = @{ StorePath = $Fixture.Store; TranscriptPath = $Fixture.Transcript; LogPath = $Fixture.Log };
+        param($Fixture, [switch] $NoCwd, [int] $LookupMinutes = 5)
+        $arguments = @{ StorePath = $Fixture.Store; TranscriptPath = $Fixture.Transcript; LogPath = $Fixture.Log; MergeRequestLookupMinutes = $LookupMinutes };
         if (-not $NoCwd -and (Test-Path -LiteralPath $Fixture.Repo)) { $arguments.Cwd = $Fixture.Repo; }
         & $script:ScriptPath @arguments;
     }
@@ -421,6 +430,173 @@ Describe 'Find-SessionIssue' {
             Write-Transcript $script:F -Prompts @($paths -join ' ');
             Invoke-Discovery $script:F;
             @(Get-Calls $script:F | Where-Object { $_ -like '*issues/1*' }).Count | Should -Be 10;
+        }
+    }
+
+    Context 'tier 1, merge request of the branch' {
+        BeforeEach {
+            $script:LookupCall = "projects/$($script:ApiProject)/merge_requests?source_branch=feature&order_by=updated_at&per_page=1";
+            New-Repo $script:F;
+        }
+
+        It 'records the one SPARK issue the merge request closes' {
+            Set-BranchMergeRequest $script:F 100;
+            Set-MergeRequest $script:F 100 -Closes @(101);
+            Set-Labels $script:F 101;
+            Invoke-Discovery $script:F;
+            $disc = Get-Discovery $script:F;
+            $disc.assignment.primary | Should -Be (Get-Url 101);
+            $disc.assignment.source | Should -Be 'branch-mr';
+            $disc.candidates[0].tier | Should -Be 1;
+            $disc.mrLookup.branch | Should -Be 'feature';
+            $disc.mrLookup.mrUrl | Should -Be (Get-Url 100 'merge_requests');
+        }
+
+        It 'leaves candidates only when the merge request closes several SPARK issues' {
+            Set-BranchMergeRequest $script:F 100;
+            Set-MergeRequest $script:F 100 -Closes @(101, 102);
+            Set-Labels $script:F 101;
+            Set-Labels $script:F 102;
+            Invoke-Discovery $script:F;
+            $disc = Get-Discovery $script:F;
+            $disc.ContainsKey('assignment') | Should -BeFalse;
+            @($disc.candidates | ForEach-Object { $_.url }) | Should -Be @((Get-Url 101), (Get-Url 102));
+        }
+
+        It 'falls through to the next tier when the merge request closes no SPARK issue' {
+            Set-BranchMergeRequest $script:F 100;
+            Set-MergeRequest $script:F 100 -Closes @();
+            Write-Transcript $script:F -Prompts @("see $(Get-Url 103)");
+            Set-Labels $script:F 103;
+            Invoke-Discovery $script:F;
+            (Get-Discovery $script:F).assignment.source | Should -Be 'transcript';
+        }
+
+        It 'falls through when the branch has no merge request' {
+            Write-Transcript $script:F -Prompts @("see $(Get-Url 103)");
+            Set-Labels $script:F 103;
+            Invoke-Discovery $script:F;
+            $disc = Get-Discovery $script:F;
+            $disc.assignment.source | Should -Be 'transcript';
+            $disc.mrLookup.mrUrl | Should -BeNullOrEmpty;
+            $disc.mrLookup.branch | Should -Be 'feature';
+        }
+
+        It 'beats every other tier' {
+            Set-BranchMergeRequest $script:F 100;
+            Set-MergeRequest $script:F 100 -Closes @(101);
+            Write-Transcript $script:F -Prompts @("see $(Get-Url 103)");
+            Set-Labels $script:F 101;
+            Set-Labels $script:F 103;
+            Invoke-Discovery $script:F;
+            (Get-Discovery $script:F).assignment.primary | Should -Be (Get-Url 101);
+        }
+
+        It 'is skipped on the default branch and on a detached HEAD' {
+            Invoke-Git $script:F.Repo @('switch', '-q', 'main');
+            Write-Store $script:F -Extra @{ branch = 'main' };
+            Invoke-Discovery $script:F;
+            Invoke-Git $script:F.Repo @('switch', '-q', '--detach');
+            Invoke-Discovery $script:F;
+            Get-Calls $script:F | Should -Not -Contain $script:LookupCall;
+        }
+
+        It 'reuses the lookup of the same branch within the throttle' {
+            Set-BranchMergeRequest $script:F 100;
+            Set-MergeRequest $script:F 100 -Closes @(101, 102);
+            Set-Labels $script:F 101;
+            Set-Labels $script:F 102;
+            Invoke-Discovery $script:F;
+            Invoke-Discovery $script:F;
+            @(Get-Calls $script:F | Where-Object { $_ -eq $script:LookupCall }).Count | Should -Be 1;
+        }
+
+        It 'asks again once the lookup is older than the throttle' {
+            Set-BranchMergeRequest $script:F 100;
+            Set-MergeRequest $script:F 100 -Closes @(101, 102);
+            Set-Labels $script:F 101;
+            Set-Labels $script:F 102;
+            Invoke-Discovery $script:F;
+            $disc = Get-Discovery $script:F;
+            $disc.mrLookup.checkedAt = [DateTime]::UtcNow.AddMinutes(-6).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'");
+            Set-Content -LiteralPath $script:F.Discovery -Value ($disc | ConvertTo-Json -Depth 10);
+            Invoke-Discovery $script:F;
+            @(Get-Calls $script:F | Where-Object { $_ -eq $script:LookupCall }).Count | Should -Be 2;
+            Get-Content -LiteralPath $script:F.Discovery -Raw | Should -Match '"checkedAt": "\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"';
+        }
+
+        It 'takes the throttle from the parameter' {
+            Set-BranchMergeRequest $script:F 100;
+            Set-MergeRequest $script:F 100 -Closes @(101, 102);
+            Set-Labels $script:F 101;
+            Set-Labels $script:F 102;
+            Invoke-Discovery $script:F;
+            $disc = Get-Discovery $script:F;
+            $disc.mrLookup.checkedAt = [DateTime]::UtcNow.AddMinutes(-2).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'");
+            Set-Content -LiteralPath $script:F.Discovery -Value ($disc | ConvertTo-Json -Depth 10);
+            Invoke-Discovery $script:F -LookupMinutes 1;
+            @(Get-Calls $script:F | Where-Object { $_ -eq $script:LookupCall }).Count | Should -Be 2;
+        }
+
+        It 'writes the lookup time back as text when the throttle holds' {
+            Set-BranchMergeRequest $script:F 100;
+            Set-MergeRequest $script:F 100 -Closes @(101, 102);
+            Set-Labels $script:F 101;
+            Set-Labels $script:F 102;
+            Invoke-Discovery $script:F;
+            Invoke-Discovery $script:F;
+            Get-Content -LiteralPath $script:F.Discovery -Raw | Should -Match '"checkedAt": "\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"';
+        }
+
+        It 'looks up again when the branch changed' {
+            Set-BranchMergeRequest $script:F 100;
+            Set-MergeRequest $script:F 100 -Closes @(101, 102);
+            Set-Labels $script:F 101;
+            Set-Labels $script:F 102;
+            Invoke-Discovery $script:F;
+            Invoke-Git $script:F.Repo @('switch', '-q', '-c', 'other');
+            Set-BranchMergeRequest $script:F 0 -Branch 'other';
+            Invoke-Discovery $script:F;
+            $disc = Get-Discovery $script:F;
+            $disc.mrLookup.branch | Should -Be 'other';
+            $disc.mrLookup.mrUrl | Should -BeNullOrEmpty;
+            Get-Calls $script:F | Should -Contain "projects/$($script:ApiProject)/merge_requests?source_branch=other&order_by=updated_at&per_page=1";
+        }
+
+        It 'encodes the project and a branch name with a slash in the lookup' {
+            Invoke-Git $script:F.Repo @('switch', '-q', '-c', 'topic/x');
+            Set-BranchMergeRequest $script:F 100 -Branch 'topic%2Fx';
+            Set-MergeRequest $script:F 100 -Closes @(101);
+            Set-Labels $script:F 101;
+            Invoke-Discovery $script:F;
+            Get-Calls $script:F | Should -Contain 'projects/tmsdk%2Fexample%2Fapp/merge_requests?source_branch=topic%2Fx&order_by=updated_at&per_page=1';
+            (Get-Discovery $script:F).assignment.primary | Should -Be (Get-Url 101);
+        }
+
+        It 'treats a lookup answer without web_url as no merge request' {
+            Set-Endpoint $script:F "projects/$($script:ApiProject)/merge_requests?source_branch=feature&order_by=updated_at&per_page=1" '[{"iid":5}]';
+            Write-Transcript $script:F -Prompts @("see $(Get-Url 103)");
+            Set-Labels $script:F 103;
+            Invoke-Discovery $script:F;
+            $disc = Get-Discovery $script:F;
+            $disc.assignment.source | Should -Be 'transcript';
+            $disc.mrLookup.mrUrl | Should -BeNullOrEmpty;
+            $disc.mrLookup.branch | Should -Be 'feature';
+        }
+
+        It 'logs a glab failure, decides nothing and asks again next time' {
+            Get-ChildItem -LiteralPath $script:F.Stub -Filter '*source_branch*' | Remove-Item;
+            Write-Transcript $script:F -Prompts @("see $(Get-Url 103)");
+            Set-Labels $script:F 103;
+            Invoke-Discovery $script:F;
+            $disc = Get-Discovery $script:F;
+            $disc.ContainsKey('assignment') | Should -BeFalse;
+            $disc.mrLookup.branch | Should -BeNullOrEmpty;
+            Get-Content -LiteralPath $script:F.Log -Raw | Should -Match 'could not look up the merge request of branch feature';
+            Get-Calls $script:F | Should -Not -Contain "projects/$($script:ApiProject)/issues/103";
+            Set-BranchMergeRequest $script:F;
+            Invoke-Discovery $script:F;
+            (Get-Discovery $script:F).assignment.source | Should -Be 'transcript';
         }
     }
 

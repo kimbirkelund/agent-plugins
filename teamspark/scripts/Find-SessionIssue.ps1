@@ -5,7 +5,8 @@
 .DESCRIPTION
     Gathers issue references in ranked tiers and records the single SPARK-labelled issue of the
     best tier that has any. Tiers, best first:
-      1 branch-mr         the merge request of the checked-out branch (not built yet)
+      1 branch-mr         the merge request of the checked-out branch, looked up by source
+                          branch in any state, at most once per -MergeRequestLookupMinutes
       2 earlier-session   the last primary of the latest earlier session on the same project and
                           branch
       3 plan-file         `*plan*.md` in the repository root, and plan files outside it that the
@@ -36,6 +37,9 @@
 
 .PARAMETER LogPath
     File that failures are appended to.
+
+.PARAMETER MergeRequestLookupMinutes
+    How long the lookup of the branch's merge request is reused for the same branch.
 #>
 [CmdletBinding()]
 param(
@@ -46,7 +50,9 @@ param(
 
     [string] $Cwd,
 
-    [string] $LogPath
+    [string] $LogPath,
+
+    [int] $MergeRequestLookupMinutes = 5
 )
 
 $ErrorActionPreference = 'Stop';
@@ -112,6 +118,7 @@ function New-Refs
     return @{
         Issues        = [System.Collections.Generic.List[string]]::new()
         MergeRequests = [System.Collections.Generic.List[string]]::new()
+        Incomplete    = $false
     };
 }
 
@@ -315,7 +322,7 @@ function Get-TierSparkIssues
 {
     param($Refs)
 
-    $incomplete = $false;
+    $incomplete = [bool] $Refs.Incomplete;
     $issues = [System.Collections.Generic.List[string]]::new();
     foreach ($url in $Refs.Issues)
     {
@@ -354,6 +361,52 @@ function Get-TierSparkIssues
         }
     }
     return @{ Spark = $spark; Incomplete = $incomplete };
+}
+
+# Tier 1: the merge request of the checked-out branch, by source branch, any state. The lookup
+# is reused for the same branch for -MergeRequestLookupMinutes. A glab failure leaves the tier
+# incomplete and the lookup unrecorded, so the next run asks again.
+function Get-BranchMergeRequestRefs
+{
+    $refs = New-Refs;
+    $lookup = $script:Disc['mrLookup'];
+    $checkedAt = [DateTimeOffset]::MinValue;
+    $fresh = [string] $lookup['branch'] -eq $script:Branch -and
+    [DateTimeOffset]::TryParse([string] $lookup['checkedAt'], [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref] $checkedAt) -and
+    ([DateTimeOffset]::UtcNow - $checkedAt) -lt [TimeSpan]::FromMinutes($MergeRequestLookupMinutes) -and
+    ([DateTimeOffset]::UtcNow - $checkedAt) -ge [TimeSpan]::Zero;
+    if (-not $fresh)
+    {
+        $endpoint = "projects/$([uri]::EscapeDataString($script:Project))/merge_requests?source_branch=$([uri]::EscapeDataString($script:Branch))&order_by=updated_at&per_page=1";
+        try
+        {
+            $json = & glab api $endpoint 2>$null;
+            if ($LASTEXITCODE -ne 0)
+            {
+                throw "glab exited with $LASTEXITCODE";
+            }
+            $found = @(@(ConvertFrom-Json -InputObject ([string] ($json -join "`n"))) | Where-Object { $_ });
+        }
+        catch
+        {
+            Write-Log "could not look up the merge request of branch $($script:Branch) : $($_.Exception.Message)";
+            $refs.Incomplete = $true;
+            return $refs;
+        }
+        $url = $null;
+        $webUrl = if ($found.Count -gt 0) { $found[0].PSObject.Properties['web_url'] } else { $null };
+        if ($webUrl -and $webUrl.Value)
+        {
+            $url = [string] $webUrl.Value;
+        }
+        $script:Disc['mrLookup'] = @{ branch = $script:Branch; checkedAt = ConvertTo-TimeText ([DateTime]::UtcNow); mrUrl = $url };
+        $lookup = $script:Disc['mrLookup'];
+    }
+    if ($lookup['mrUrl'])
+    {
+        Add-Refs $refs ([string] $lookup['mrUrl']);
+    }
+    return $refs;
 }
 
 # Tier 2: the last primary of the most recently written other store with this project and branch.
@@ -577,6 +630,11 @@ try
     {
         $script:Disc['transcriptRefs'] = @{ issues = @(); mergeRequests = @() };
     }
+    # ConvertFrom-Json turns ISO timestamps into DateTime; the file keeps them as text.
+    if ($script:Disc['mrLookup']['checkedAt'] -is [datetime])
+    {
+        $script:Disc['mrLookup']['checkedAt'] = ConvertTo-TimeText $script:Disc['mrLookup']['checkedAt'];
+    }
     $script:Disc['schemaVersion'] = 1;
     $script:Disc['transcriptLines'] = [int] $script:Disc['transcriptLines'];
     $script:MergeRequestBudget = $script:MaxNewMergeRequestResolutions;
@@ -647,7 +705,7 @@ try
     # The tiers, best first; each reads its references only when the tiers above found nothing
     # and were complete.
     $tiers = @(
-        # Tier 1, branch-mr (the merge request of the checked-out branch), goes here.
+        @{ Tier = 1; Source = 'branch-mr'; Skip = -not ($branchKeyed -and $script:Project); Get = { Get-BranchMergeRequestRefs } },
         @{ Tier = 2; Source = 'earlier-session'; Skip = -not ($branchKeyed -and $script:Project); Get = { Get-EarlierSessionRefs } },
         @{ Tier = 3; Source = 'plan-file'; Skip = $false; Get = { Get-PlanFileRefs } },
         @{ Tier = 4; Source = 'commit-message'; Skip = -not $branchKeyed; Get = { Get-CommitRefs } },
