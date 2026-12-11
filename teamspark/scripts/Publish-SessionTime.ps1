@@ -3,7 +3,9 @@
     Stop hook: post the session's time to the tracked GitLab issues, one comment per issue.
 
 .DESCRIPTION
-    Reads session_id and transcript_path from the hook payload, measures the session with
+    Reads session_id, transcript_path and cwd from the hook payload (cwd falls back to the
+    store's), runs Find-SessionIssue.ps1 once per pass so a session the model recorded nothing for
+    can still get an issue, measures the session with
     Measure-SessionTime.ps1 and writes one comment per issue: the time breakdown on every issue
     that was primary at any time, a pointer to the primary issues on an issue that was only ever
     secondary. A comment is created with `glab api` on first sight and edited in place by its
@@ -14,7 +16,10 @@
     exit when it is younger than two minutes; an older one is taken over. A run that finds a fresh lock first
     leaves `<session id>.publish.pending`; the lock holder repeats its pass while that file appears.
 
-    The hook fails open. A missing state root, store or transcript, a store with no primary, a
+    The lock is taken before the check for a primary issue, because discovery runs inside it, and
+    is released again when the session has none.
+
+    The hook fails open. A missing state root, store or transcript, a session with no primary, a
     malformed payload and every error exit 0; errors append one line to `<StateRoot>/publish.log`.
     One failing issue does not stop the others.
 
@@ -82,12 +87,7 @@ function Add-Unique
 
 function Get-Assignments
 {
-    $store = Get-Content -LiteralPath $storePath -Raw | ConvertFrom-Json -AsHashtable -DateKind String;
-    if ($store -is [hashtable] -and $store.ContainsKey('assignments') -and $store['assignments'])
-    {
-        return @(@($store['assignments']) | Where-Object { $null -ne $_ });
-    }
-    return @();
+    return @(@(& (Join-Path $PSScriptRoot 'Get-SessionAssignment.ps1') -StorePath $storePath) | Where-Object { $null -ne $_ });
 }
 
 # One measure-and-publish pass. Everything it needs is re-read, so a repeat pass sees fresh data.
@@ -95,7 +95,21 @@ function Publish-Pass
 {
     # Keep the lock young, so a long multi-pass run is not taken over while it writes.
     (Get-Item -LiteralPath $lockPath -Force).LastWriteTimeUtc = [DateTime]::UtcNow;
+    try
+    {
+        & (Join-Path $PSScriptRoot 'Find-SessionIssue.ps1') -StorePath $storePath -TranscriptPath $transcript -Cwd $cwd -LogPath (Join-Path $StateRoot 'publish.log') | Out-Null;
+    }
+    catch
+    {
+        Write-PublishLog "$sessionId discovery: $($_.Exception.Message)";
+    }
+    # Discovery can take a while (glab); keep the lock young for the rest of the pass.
+    (Get-Item -LiteralPath $lockPath -Force).LastWriteTimeUtc = [DateTime]::UtcNow;
     $assignments = @(Get-Assignments);
+    if (@($assignments | Where-Object { $_['primary'] }).Count -eq 0)
+    {
+        return;
+    }
     $result = & (Join-Path $PSScriptRoot 'Measure-SessionTime.ps1') -TranscriptPath $transcript -StorePath $storePath;
     $started = [DateTimeOffset]::MinValue;
     if (-not $result.startedAt -or -not [DateTimeOffset]::TryParse([string]$result.startedAt, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$started))
@@ -269,9 +283,19 @@ try
     {
         exit 0;
     }
-    if (@(Get-Assignments | Where-Object { $_['primary'] }).Count -eq 0)
+    $cwdProperty = $payload.PSObject.Properties['cwd'];
+    $cwd = if ($cwdProperty) { [string]$cwdProperty.Value } else { '' };
+    if (-not $cwd)
     {
-        exit 0;
+        try
+        {
+            $storeData = Get-Content -LiteralPath $storePath -Raw | ConvertFrom-Json -AsHashtable;
+            $cwd = [string]$storeData['cwd'];
+        }
+        catch
+        {
+            $cwd = '';
+        }
     }
 
     $lockPath = Join-Path $sessionsDir "$safeSession.publish.lock";

@@ -17,6 +17,8 @@
     turn end to the next prompt is reviewing when it is at most the idle threshold, else idle
     in full. The gap after the final turn is not counted.
 
+    Assignments come from Get-SessionAssignment.ps1: the store's, else the one discovery made.
+
     A turn and the gap after it are credited whole to the primary issue of the last assignment
     whose `from` is at or before the turn's end, never split. A turn that ends before the
     first `from`, or under `primary: null`, counts as untracked, working time and gap alike.
@@ -70,16 +72,12 @@ function ConvertTo-Instant
 }
 
 $store = Get-Content -LiteralPath $StorePath -Raw | ConvertFrom-Json -AsHashtable -DateKind String;
-$assignments = @();
-if ($store -is [hashtable] -and $store.ContainsKey('assignments') -and $store['assignments'])
-{
-    $assignments = @(@($store['assignments']) | Where-Object { $null -ne $_ } | ForEach-Object {
-            [pscustomobject]@{
-                From    = ConvertTo-Instant $_['from']
-                Primary = $_['primary']
-            }
-        } | Where-Object { $null -ne $_.From } | Sort-Object From);
-}
+$assignments = @(@(& (Join-Path $PSScriptRoot 'Get-SessionAssignment.ps1') -StorePath $StorePath) | ForEach-Object {
+        [pscustomobject]@{
+            From    = ConvertTo-Instant $_['from']
+            Primary = $_['primary']
+        }
+    } | Where-Object { $null -ne $_.From } | Sort-Object From);
 if ($assignments.Count -eq 0)
 {
     throw "Store has no assignment: $StorePath";
