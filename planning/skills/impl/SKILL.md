@@ -79,7 +79,11 @@ else, using the `Surface` field of the same `Get-PlanContext.ps1` output:
 - **`Surface.Skill`** — invoke that skill, with the plan's absolute path as its
   argument.
 - **`Surface.Command`** — run it, with `{path}` replaced by the plan's absolute
-  path.
+  path, `{context}` by `impl`, and `{trigger}` by `flow` for this show at the
+  start of the call (`user` when the user asked, below). A command that uses
+  neither `{context}` nor `{trigger}` works as before; replace whatever
+  placeholders it contains. The hook may behave differently depending on which
+  skill shows the plan and on whether the user asked.
 - **absent** — surface nothing, and say nothing about it.
 
 Do it once per call, resumes included, and never again during the run. Surfacing
@@ -87,6 +91,12 @@ reads the plan and writes nothing, so it comes before the gate without breaking
 the gate's rule that nothing changes on disk until the plan passes. The user
 sees what is about to run, and a plan the gate refuses is the one they need
 open.
+
+There is a second moment. When the user asks to see the plan at any point in a
+session that ran `/impl`, surface the plan the run is on, with `{context}` still
+`impl` and `{trigger}` replaced by `user`. The once-per-call rule above is about
+this skill's own flow and does not cover a user request. Surfacing on request
+does not pause the run.
 
 ## Then: is this the session that planned it?
 

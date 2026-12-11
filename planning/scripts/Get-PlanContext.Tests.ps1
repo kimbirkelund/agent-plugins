@@ -581,6 +581,13 @@ Describe 'Get-PlanContext' {
             (Invoke-Context $f).Surface.Command | Should -Be 'open {path}';
         }
 
+        It 'passes a command''s placeholders through untouched' {
+            $f = New-Fixture;
+            Set-PlanConfig $f '{ "surface": { "command": "show {path} --context {context} --trigger {trigger}" } }';
+
+            (Invoke-Context $f).Surface.Command | Should -Be 'show {path} --context {context} --trigger {trigger}';
+        }
+
         It 'accepts a bare string as the command form' {
             $f = New-Fixture;
             Set-PlanConfig $f '{ "surface": "open {path}" }';
