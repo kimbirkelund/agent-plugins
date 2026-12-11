@@ -12,6 +12,11 @@
     stored note ID when its body changes; an unchanged body makes no call. Note IDs and body
     hashes live in `<StateRoot>/sessions/<session id>.notes.json`.
 
+    After an issue's comment was created or edited, Publish-IssueTotal.ps1 brings the issue's total
+    comment, the sum of every session comment on it, up to date. A failing total is logged as
+    `<session id> <url> total: <message>`, keeps the stored note and does not stop the other issues;
+    it is not retried until the session comment next changes.
+
     One run per session at a time: `<session id>.publish.lock`, created exclusively, makes a run
     exit when it is younger than two minutes; an older one is taken over. A run that finds a fresh lock first
     leaves `<session id>.publish.pending`; the lock holder repeats its pass while that file appears.
@@ -240,6 +245,15 @@ function Publish-Pass
             finally
             {
                 Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue;
+            }
+            # The session comment is stored; a failing total must neither undo that nor stop the other issues.
+            try
+            {
+                & (Join-Path $PSScriptRoot 'Publish-IssueTotal.ps1') -Url $url | Out-Null;
+            }
+            catch
+            {
+                Write-PublishLog "$sessionId ${url} total: $($_.Exception.Message)";
             }
         }
         catch

@@ -6,7 +6,9 @@ BeforeAll {
     $script:UrlC = 'https://gitlab.com/tmsdk/example/web/-/issues/3';
     $script:T0 = [DateTime]::new(2026, 11, 20, 9, 0, 0, [DateTimeKind]::Utc);
 
-    # A glab stub: logs "<method> <endpoint>" to calls.log and its full argument list to args.log, runs
+    # A glab stub: answers `api user` with "me", answers the total step's paginated notes read with the lines of
+    # <dir>/notes.ndjson (none when absent, so the total step writes nothing), logs that read's endpoint to totals.log
+    # and fails it with "total boom" when the endpoint contains the text in <dir>/fail-total. Otherwise logs "<method> <endpoint>" to calls.log and its full argument list to args.log, runs
     # <dir>/hook-<call number>.sh and <dir>/hook.sh once on its first call, fails PUT with a 404 when <dir>/fail404 exists, saves each body to body-<n>.txt,
     # answers {"id": <100 + n>}, and exits 1 when the endpoint contains the text in <dir>/fail.
     function New-GlabBin
@@ -15,6 +17,13 @@ BeforeAll {
         New-Item -ItemType Directory -Path $bin | Out-Null;
         $stub = @'
 #!/bin/sh
+if [ "$2" = "user" ]; then echo '{"username": "me"}'; exit 0; fi
+if [ "$2" = "--paginate" ]; then
+    echo "${5%%\?*}" >> "$GLAB_STUB_DIR/totals.log"
+    if [ -f "$GLAB_STUB_DIR/fail-total" ] && case "$5" in *"$(/bin/cat "$GLAB_STUB_DIR/fail-total")"*) true ;; *) false ;; esac; then echo "total boom" >&2; exit 1; fi
+    if [ -f "$GLAB_STUB_DIR/notes.ndjson" ]; then /bin/cat "$GLAB_STUB_DIR/notes.ndjson"; fi
+    exit 0
+fi
 if [ "$2" != "--method" ]; then
     echo "$2" >> "$GLAB_STUB_DIR/gets.log"
     case "$2" in *merge_requests*) echo '[]'; exit 0 ;; esac
@@ -506,6 +515,81 @@ if [ -n "$(/usr/bin/find 'LOCK' -mmin -1)" ]; then echo fresh > "$GLAB_STUB_DIR/
             Remove-Item -LiteralPath $fail;
             Invoke-Publish $script:F | Should -Be 0;
             (Get-Notes $script:F).ContainsKey($script:UrlA) | Should -BeTrue;
+        }
+    }
+
+    Context 'issue total' {
+        BeforeEach {
+            $script:F = New-Fixture;
+            Write-Transcript $script:F @(, @(0, 10));
+            Write-Store $script:F @(@{ fromMinute = -1; primary = $script:UrlA });
+            $sessionBody = "### Claude Code session time`n`n| Activity | Time |`n| --- | --- |`n| Claude working | 10 min |`n| Reviewing (gaps up to 5 min) | 0 min |`n| Idle | 0 min |";
+            $note = @{ id = 1; system = $false; author = @{ username = 'bob' }; body = $sessionBody };
+            Set-Content -LiteralPath (Join-Path $script:F.Stub 'notes.ndjson') -Value ($note | ConvertTo-Json -Compress);
+        }
+
+        function script:Get-TotalReads
+        {
+            param($Fixture)
+            $log = Join-Path $Fixture.Stub 'totals.log';
+            if (Test-Path -LiteralPath $log) { return @(Get-Content -LiteralPath $log) }
+            return @();
+        }
+
+        It 'runs the total step for an issue whose session comment was created' {
+            Invoke-Publish $script:F | Should -Be 0;
+            Get-TotalReads $script:F | Should -Be @('projects/tmsdk%2Fexample%2Fapp/issues/1/notes');
+            Get-Calls $script:F | Should -Be @('POST projects/tmsdk%2Fexample%2Fapp/issues/1/notes', 'POST projects/tmsdk%2Fexample%2Fapp/issues/1/notes');
+            (Get-Body $script:F 2) | Should -BeLike '### Claude Code total time*';
+        }
+
+        It 'runs the total step again when the session comment is edited' {
+            Invoke-Publish $script:F | Out-Null;
+            Write-Transcript $script:F @(@(0, 10), @(12, 30));
+            Invoke-Publish $script:F | Should -Be 0;
+            @(Get-TotalReads $script:F).Count | Should -Be 2;
+        }
+
+        It 'makes no call at all when the body is unchanged' {
+            Invoke-Publish $script:F | Out-Null;
+            Invoke-Publish $script:F | Should -Be 0;
+            @(Get-TotalReads $script:F).Count | Should -Be 1;
+            @(Get-Calls $script:F).Count | Should -Be 2;
+        }
+
+        It 'logs a failing total step and still stores the note entry' {
+            Set-Content -LiteralPath (Join-Path $script:F.Stub 'fail-total') -Value 'example%2Fapp' -NoNewline;
+            Invoke-Publish $script:F | Should -Be 0;
+            Get-Log $script:F | Should -BeLike "* s1 $($script:UrlA) total: *total boom*";
+            (Get-Notes $script:F)[$script:UrlA].noteId | Should -Be 101;
+        }
+
+        It 'does not retry a failed total step while the session comment is unchanged' {
+            Set-Content -LiteralPath (Join-Path $script:F.Stub 'fail-total') -Value 'example%2Fapp' -NoNewline;
+            Invoke-Publish $script:F | Out-Null;
+            Invoke-Publish $script:F | Out-Null;
+            @(Get-TotalReads $script:F).Count | Should -Be 1;
+        }
+
+        It 'continues with the next issue when the total of one fails' {
+            Write-Transcript $script:F @(@(0, 10), @(12, 20));
+            Write-Store $script:F @(
+                @{ fromMinute = -1; primary = $script:UrlA },
+                @{ fromMinute = 11; primary = $script:UrlB });
+            Set-Content -LiteralPath (Join-Path $script:F.Stub 'fail-total') -Value 'example%2Fapp' -NoNewline;
+            Invoke-Publish $script:F | Should -Be 0;
+            Get-TotalReads $script:F | Should -Be @('projects/tmsdk%2Fexample%2Fapp/issues/1/notes', 'projects/tmsdk%2Fexample%2Flib/issues/2/notes');
+            $notes = Get-Notes $script:F;
+            $notes.ContainsKey($script:UrlA) | Should -BeTrue;
+            $notes.ContainsKey($script:UrlB) | Should -BeTrue;
+            Get-Calls $script:F | Should -Contain 'POST projects/tmsdk%2Fexample%2Flib/issues/2/notes';
+            @(Get-Calls $script:F).Count | Should -Be 3;
+        }
+
+        It 'does not run the total step for an issue whose session comment failed' {
+            Set-Content -LiteralPath (Join-Path $script:F.Stub 'fail') -Value 'example%2Fapp' -NoNewline;
+            Invoke-Publish $script:F | Should -Be 0;
+            Get-TotalReads $script:F | Should -BeNullOrEmpty;
         }
     }
 
