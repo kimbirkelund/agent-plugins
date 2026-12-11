@@ -231,6 +231,22 @@ Invoked when `/pln` **creates** a plan, when `/impl` is about to run one — at
 the start of every call, resumes included — and whenever you ask to see one. Not
 on every `/pln` revision.
 
+The command form is also told which skill is showing the plan and why, so it can
+behave differently: `{context}` is the skill showing the plan (`pln` or `impl`),
+and `{trigger}` is why (`flow` when the skill's own flow shows it, `user` when
+you asked). That gives four moments:
+
+| Moment                                | `{context}` | `{trigger}` |
+| ------------------------------------- | ----------- | ----------- |
+| `/pln` creates a plan                 | `pln`       | `flow`      |
+| You ask while planning                | `pln`       | `user`      |
+| `/impl` starts                        | `impl`      | `flow`      |
+| You ask in a session that ran `/impl` | `impl`      | `user`      |
+
+The case that motivates it: take window focus when `/pln` shows a plan, but not
+when `/impl` opens it at the start of a run. A command that uses neither
+placeholder works as before.
+
 ### `worktree` — how the branch or worktree for the work gets made
 
 Invoked by `/oimpl`, or by `/impl` when it is run directly on a plan that has no
@@ -263,6 +279,7 @@ Every hook takes a skill or a command:
   "surface":  { "skill": "show-me" }
   "surface":  { "command": "pwsh -NoProfile -Command \"...Open-InFloatingNvim -Path '{path}'\"" }
   "surface":  "pwsh ... -Path '{path}'"
+  "surface":  { "command": "show-plan --context {context} --trigger {trigger} {path}" }
 ```
 
 - **`skill`** — the skill is invoked with the relevant argument. Right when the
@@ -271,17 +288,19 @@ Every hook takes a skill or a command:
 - **`command`** — run as a shell command. Deterministic, with an exit code. A
   bare string is shorthand for this form.
 - Both set: **`command` wins.**
+- For `surface`, the skill form receives only the plan's path; `{context}` and
+  `{trigger}` are for the command form.
 - Neither set, or the hook absent: the step is skipped silently. Not configured
   is a preference, not a problem to report.
 
 Placeholders:
 
-| Hook       | Placeholders                                                                                    |
-| ---------- | ----------------------------------------------------------------------------------------------- |
-| `surface`  | `{path}` — the plan's absolute path                                                             |
-| `worktree` | `{repo}` — repository root; `{name}` — kebab-case slug from the plan's title; `{plan}`          |
-| `session`  | `{path}` — the worktree's absolute path; plus `{repo}`, `{branch}`, `{plan}`                    |
-| `finish`   | `{plan}` — the plan's absolute path; `{repo}` — repository root; `{branch}` — the plan's branch |
+| Hook       | Placeholders                                                                                       |
+| ---------- | -------------------------------------------------------------------------------------------------- |
+| `surface`  | `{path}` — the plan's absolute path; `{context}` — `pln` or `impl`; `{trigger}` — `flow` or `user` |
+| `worktree` | `{repo}` — repository root; `{name}` — kebab-case slug from the plan's title; `{plan}`             |
+| `session`  | `{path}` — the worktree's absolute path; plus `{repo}`, `{branch}`, `{plan}`                       |
+| `finish`   | `{plan}` — the plan's absolute path; `{repo}` — repository root; `{branch}` — the plan's branch    |
 
 ## Report gate hook
 
