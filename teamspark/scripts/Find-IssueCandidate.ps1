@@ -8,6 +8,11 @@
     session id, transcript path and working directory. `startedAt` is set when the store is
     created and never changed. Each UserPromptSubmit appends the current time to `prompts`.
 
+    Discovery's result is announced once: the file `<session id>.discovery.json` beside the store
+    (never written here, unreadable counts as absent) names either the issue the session's time is
+    posted to automatically, or several candidates. Nothing is announced once the model has
+    recorded an assignment.
+
     Candidates come from the prompt (issue URLs, merge request URLs, `#<digits>` and
     `!<digits>`, optionally with a project path) and from the branch name (`<digits>-...`). A
     bare short reference is read against the `origin` remote of the working directory, and is
@@ -39,7 +44,7 @@ param(
 
 $ErrorActionPreference = 'Stop';
 
-$resolveIssueUrl = Join-Path $PSScriptRoot 'Resolve-IssueUrl.ps1';
+$findIssueReference = Join-Path $PSScriptRoot 'Find-IssueReference.ps1';
 
 function Get-UtcNow
 {
@@ -206,53 +211,22 @@ try
 
     if ($prompt)
     {
-        # URLs: issues through the resolver, merge requests by the same rules.
-        $mrPattern = '^https://gitlab\.com/(?<path>tmsdk(?:/(?!-(?:/|$))[^/?#]+)+)/-/merge_requests/(?<iid>[0-9]+)\b';
-        foreach ($urlMatch in [regex]::Matches($prompt, '(?i)https://gitlab\.com/[^\s<>"''`()\[\]]+'))
+        $found = & $findIssueReference -Text $prompt -ProjectPath $project -AllowBareRef;
+        foreach ($url in $found.Issues)
         {
-            $token = $urlMatch.Value.TrimEnd('.', ',', ';', ':', '!', '?');
-            $issue = & $resolveIssueUrl -Url $token;
-            if ($issue)
-            {
-                Add-Candidate $candidates 'issue' $issue.Url 'the prompt';
-                continue;
-            }
-            $mr = [regex]::Match($token, $mrPattern, [Text.RegularExpressions.RegexOptions]::IgnoreCase);
-            $mrIid = 0;
-            if ($mr.Success -and [int]::TryParse($mr.Groups['iid'].Value, [ref]$mrIid))
-            {
-                Add-Candidate $candidates 'mr' "https://gitlab.com/$($mr.Groups['path'].Value.ToLowerInvariant())/-/merge_requests/$mrIid" 'the prompt';
-            }
+            Add-Candidate $candidates 'issue' $url 'the prompt';
         }
-
-        # Short references, only at text start or after whitespace or an opening bracket.
-        $shortPattern = '(?<=^|[\s(\[{])(?<path>(?i:tmsdk)(?:/[^/\s#!()\[\]{}]+)+)?(?<kind>[#!])(?<iid>[0-9]+)(?!\w)';
-        foreach ($ref in [regex]::Matches($prompt, $shortPattern))
+        foreach ($url in $found.MergeRequests)
         {
-            $path = if ($ref.Groups['path'].Success) { $ref.Groups['path'].Value.ToLowerInvariant() } else { $project };
-            if (-not $path)
-            {
-                continue;
-            }
-            $iid = 0;
-            if (-not [int]::TryParse($ref.Groups['iid'].Value, [ref]$iid))
-            {
-                continue;
-            }
-            if ($ref.Groups['kind'].Value -eq '#')
-            {
-                Add-Candidate $candidates 'issue' "https://gitlab.com/$path/-/issues/$iid" 'the prompt';
-            }
-            else
-            {
-                Add-Candidate $candidates 'mr' "https://gitlab.com/$path/-/merge_requests/$iid" 'the prompt';
-            }
+            Add-Candidate $candidates 'mr' $url 'the prompt';
         }
     }
 
+    $branch = Invoke-Git $cwd @('branch', '--show-current');
+    $store['branch'] = [string] $branch;
+    $store['project'] = [string] $project;
     if ($project)
     {
-        $branch = Invoke-Git $cwd @('branch', '--show-current');
         $branchMatch = [regex]::Match([string] $branch, '^([0-9]+)-');
         $branchIid = 0;
         if ($branchMatch.Success -and [int]::TryParse($branchMatch.Groups[1].Value, [ref]$branchIid))
@@ -261,11 +235,69 @@ try
         }
     }
 
+    # What discovery found, announced once each. The model's own record always wins, so nothing
+    # is announced for a session that has one. An unreadable or missing file counts as absent.
+    $announcement = $null;
+    if ($assignments.Count -eq 0)
+    {
+        $discoveryFile = Join-Path (Split-Path $storeFile) "$safeSession.discovery.json";
+        $discovery = $null;
+        try
+        {
+            if (Test-Path -LiteralPath $discoveryFile -PathType Leaf)
+            {
+                $discovery = Get-Content -LiteralPath $discoveryFile -Raw | ConvertFrom-Json -AsHashtable;
+            }
+        }
+        catch
+        {
+            $discovery = $null;
+        }
+        if ($discovery -is [System.Collections.IDictionary])
+        {
+            $sourceText = @{
+                'branch-mr'       = 'the merge request of the branch'
+                'earlier-session' = 'an earlier session on this branch'
+                'plan-file'       = 'a plan file'
+                'commit-message'  = 'a commit message of the branch'
+                'transcript'      = 'earlier in this session'
+            };
+            $automatic = $discovery['assignment'];
+            if ($automatic -is [System.Collections.IDictionary] -and $automatic['primary'])
+            {
+                $key = "auto:$($automatic['primary'])";
+                if ($hinted -notcontains $key)
+                {
+                    $hinted += $key;
+                    $where = $sourceText[[string] $automatic['source']];
+                    if (-not $where) { $where = 'the session' }
+                    $announcement = "Teamspark: this session's time is being posted to $($automatic['primary']), found in $where. Use the teamspark:track-issue skill to change it, or to record that no issue applies.";
+                }
+            }
+            else
+            {
+                foreach ($item in @($discovery['candidates']))
+                {
+                    if ($item -is [System.Collections.IDictionary] -and $item['url'])
+                    {
+                        $where = $sourceText[[string] $item['source']];
+                        if (-not $where) { $where = 'the session' }
+                        Add-Candidate $candidates 'issue' ([string] $item['url']) $where;
+                    }
+                }
+            }
+        }
+    }
+
     $fresh = @($candidates | Where-Object { $hinted -notcontains $_.Url -and $tracked -notcontains $_.Url });
     $hinted += @($fresh | ForEach-Object { $_.Url });
     $store['hinted'] = $hinted;
 
     $parts = @();
+    if ($announcement)
+    {
+        $parts += $announcement;
+    }
     $issues = @($fresh | Where-Object { $_.Kind -eq 'issue' });
     $requests = @($fresh | Where-Object { $_.Kind -eq 'mr' });
     if ($issues.Count -gt 0)

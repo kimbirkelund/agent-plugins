@@ -15,6 +15,13 @@ BeforeAll {
         New-Item -ItemType Directory -Path $bin | Out-Null;
         $stub = @'
 #!/bin/sh
+if [ "$2" != "--method" ]; then
+    echo "$2" >> "$GLAB_STUB_DIR/gets.log"
+    case "$2" in *merge_requests*) echo '[]'; exit 0 ;; esac
+    if [ -f "$GLAB_STUB_DIR/get-hook.sh" ]; then /bin/sh "$GLAB_STUB_DIR/get-hook.sh"; fi
+    if [ -f "$GLAB_STUB_DIR/get.json" ]; then /bin/cat "$GLAB_STUB_DIR/get.json"; exit 0; fi
+    echo "404" >&2; exit 1
+fi
 echo "$3 $4" >> "$GLAB_STUB_DIR/calls.log"
 echo "$*" >> "$GLAB_STUB_DIR/args.log"
 n=$(/usr/bin/wc -l < "$GLAB_STUB_DIR/calls.log" | /usr/bin/tr -d ' ')
@@ -265,6 +272,188 @@ Describe 'Publish-SessionTime' {
             Invoke-Publish $script:F '{"foo":1}' | Should -Be 0;
             Invoke-Publish $script:F '   ' | Should -Be 0;
             Get-Calls $script:F | Should -BeNullOrEmpty;
+        }
+    }
+
+    Context 'automatic assignment' {
+        BeforeEach {
+            $script:F = New-Fixture;
+            $script:Lock = Join-Path $script:F.Sessions 's1.publish.lock';
+            $script:Disc = Join-Path $script:F.Sessions 's1.discovery.json';
+            # Serves the glab GETs: every issue carries the SPARK label, no merge request is found.
+            Set-Content -LiteralPath (Join-Path $script:F.Stub 'get.json') -Value '{"labels":["SPARK"]}';
+        }
+
+        # Turns are @(startMinute, endMinute, prompt text).
+        function script:Write-TextTranscript
+        {
+            param($Fixture, [array]$Turns)
+            $lines = foreach ($turn in $Turns)
+            {
+                (@{ type = 'user'; timestamp = (Format-Instant $turn[0]); origin = @{ kind = 'human' }; message = @{ role = 'user'; content = $turn[2] } } | ConvertTo-Json -Depth 5 -Compress);
+                (@{ type = 'assistant'; timestamp = (Format-Instant $turn[1]); message = @{ role = 'assistant'; stop_reason = 'end_turn'; content = @() } } | ConvertTo-Json -Depth 5 -Compress);
+            }
+            Set-Content -LiteralPath $Fixture.Transcript -Value $lines;
+        }
+
+        function script:Write-RawStore
+        {
+            param($Fixture, [hashtable]$Extra = @{})
+            $store = @{ schemaVersion = 1; sessionId = 's1'; startedAt = (Format-Instant -1); assignments = @() };
+            foreach ($key in $Extra.Keys) { $store[$key] = $Extra[$key]; }
+            $store | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Fixture.Sessions 's1.json');
+        }
+
+        It 'posts a note from session start for a session the model recorded nothing for' {
+            Write-TextTranscript $script:F @(, @(0, 10, "work on $($script:UrlA)"));
+            Write-RawStore $script:F;
+            Invoke-Publish $script:F | Should -Be 0;
+            Get-Calls $script:F | Should -Be @('POST projects/tmsdk%2Fexample%2Fapp/issues/1/notes');
+            (Get-Body $script:F 1) | Should -BeLike '*| Claude working | 10 min |*';
+            Test-Path $script:Lock | Should -BeFalse;
+            (Get-Content -LiteralPath $script:Disc -Raw | ConvertFrom-Json).assignment.primary | Should -Be $script:UrlA;
+        }
+
+        It 'credits the turns before the issue showed up' {
+            Write-TextTranscript $script:F @(@(0, 10, 'start'), @(20, 30, "now $($script:UrlA)"));
+            Write-RawStore $script:F;
+            Invoke-Publish $script:F | Should -Be 0;
+            (Get-Body $script:F 1) | Should -BeLike '*| Claude working | 20 min |*';
+        }
+
+        It 'edits the note, not a second one, on the next pass' {
+            Write-TextTranscript $script:F @(, @(0, 10, "work on $($script:UrlA)"));
+            Write-RawStore $script:F;
+            Invoke-Publish $script:F | Should -Be 0;
+            Write-TextTranscript $script:F @(@(0, 10, "work on $($script:UrlA)"), @(12, 20, 'more'));
+            Invoke-Publish $script:F | Should -Be 0;
+            Get-Calls $script:F | Should -Be @('POST projects/tmsdk%2Fexample%2Fapp/issues/1/notes', 'PUT projects/tmsdk%2Fexample%2Fapp/issues/1/notes/101');
+        }
+
+        It 'lets a store assignment replace the discovered one' {
+            Write-TextTranscript $script:F @(, @(0, 10, "work on $($script:UrlA)"));
+            Write-Store $script:F @(@{ fromMinute = -1; primary = $script:UrlB });
+            Invoke-Publish $script:F | Should -Be 0;
+            Get-Calls $script:F | Should -Be @('POST projects/tmsdk%2Fexample%2Flib/issues/2/notes');
+            Test-Path $script:Disc | Should -BeFalse;
+        }
+
+        It 'lets a none assignment suppress the discovered one' {
+            Write-TextTranscript $script:F @(, @(0, 10, "work on $($script:UrlA)"));
+            Write-Store $script:F @(@{ fromMinute = -1; primary = $null });
+            Invoke-Publish $script:F | Should -Be 0;
+            Get-Calls $script:F | Should -BeNullOrEmpty;
+            Test-Path $script:Disc | Should -BeFalse;
+            Test-Path $script:Lock | Should -BeFalse;
+        }
+
+        It 'lets a later store assignment replace one already discovered, for every turn' {
+            Write-TextTranscript $script:F @(, @(0, 10, "work on $($script:UrlA)"));
+            Write-RawStore $script:F;
+            Invoke-Publish $script:F | Should -Be 0;
+            Write-Store $script:F @(@{ fromMinute = -1; primary = $script:UrlB });
+            Invoke-Publish $script:F | Should -Be 0;
+            Get-Calls $script:F | Should -Be @('POST projects/tmsdk%2Fexample%2Fapp/issues/1/notes', 'POST projects/tmsdk%2Fexample%2Flib/issues/2/notes');
+            (Get-Body $script:F 2) | Should -BeLike '*| Claude working | 10 min |*';
+        }
+
+        It 'exits silently and leaves no lock for a session with nothing to find' {
+            Write-TextTranscript $script:F @(, @(0, 10, 'no issue here'));
+            Write-RawStore $script:F;
+            Invoke-Publish $script:F | Should -Be 0;
+            Get-Calls $script:F | Should -BeNullOrEmpty;
+            Test-Path $script:Lock | Should -BeFalse;
+            Test-Path (Join-Path $script:F.Sessions 's1.publish.pending') | Should -BeFalse;
+            Get-Log $script:F | Should -BeNullOrEmpty;
+        }
+
+        It 'does nothing, and creates no lock or discovery file, without a store' {
+            Write-TextTranscript $script:F @(, @(0, 10, "work on $($script:UrlA)"));
+            Invoke-Publish $script:F | Should -Be 0;
+            Get-Calls $script:F | Should -BeNullOrEmpty;
+            Test-Path $script:Lock | Should -BeFalse;
+            Test-Path $script:Disc | Should -BeFalse;
+        }
+
+        It 'still exits 0 and posts nothing when glab fails during discovery' {
+            Remove-Item -LiteralPath (Join-Path $script:F.Stub 'get.json');
+            Write-TextTranscript $script:F @(, @(0, 10, "work on $($script:UrlA)"));
+            Write-RawStore $script:F;
+            Invoke-Publish $script:F | Should -Be 0;
+            Get-Calls $script:F | Should -BeNullOrEmpty;
+            Test-Path $script:Lock | Should -BeFalse;
+            Get-Log $script:F | Should -Match 'could not read labels';
+        }
+
+        It 'still posts for a store primary next to an unreadable discovery file' {
+            Write-TextTranscript $script:F @(, @(0, 10, 'go'));
+            Write-Store $script:F @(@{ fromMinute = -1; primary = $script:UrlB });
+            Set-Content -LiteralPath $script:Disc -Value '{"assignment": ';
+            Invoke-Publish $script:F | Should -Be 0;
+            Get-Calls $script:F | Should -Be @('POST projects/tmsdk%2Fexample%2Flib/issues/2/notes');
+            Test-Path $script:Lock | Should -BeFalse;
+        }
+
+        It 'posts nothing, exits 0 and releases the lock for an unreadable discovery file and no store primary' {
+            Write-TextTranscript $script:F @(, @(0, 10, 'nothing to find'));
+            Write-RawStore $script:F;
+            Set-Content -LiteralPath $script:Disc -Value '{"assignment": ';
+            Invoke-Publish $script:F | Should -Be 0;
+            Get-Calls $script:F | Should -BeNullOrEmpty;
+            Test-Path $script:Lock | Should -BeFalse;
+        }
+
+        It 'releases the lock and exits 0 when the pass throws' {
+            Write-TextTranscript $script:F @(, @(0, 10, 'go'));
+            Set-Content -LiteralPath (Join-Path $script:F.Sessions 's1.json') -Value '{"assignments": [';
+            Invoke-Publish $script:F | Should -Be 0;
+            Get-Calls $script:F | Should -BeNullOrEmpty;
+            Test-Path $script:Lock | Should -BeFalse;
+            Get-Log $script:F | Should -Not -BeNullOrEmpty;
+        }
+
+        It 'refreshes the lock after discovery, before measuring and posting' {
+            Write-TextTranscript $script:F @(, @(0, 10, "work on $($script:UrlA)"));
+            Write-RawStore $script:F;
+            # Discovery's glab call makes the lock look old; the first post records whether it is fresh again.
+            Set-Content -LiteralPath (Join-Path $script:F.Stub 'get-hook.sh') -Value "/usr/bin/touch -t 200001010000 '$($script:Lock)'";
+            $check = @'
+if [ -n "$(/usr/bin/find 'LOCK' -mmin -1)" ]; then echo fresh > "$GLAB_STUB_DIR/lock-state.txt"; else echo stale > "$GLAB_STUB_DIR/lock-state.txt"; fi
+'@;
+            Set-Content -LiteralPath (Join-Path $script:F.Stub 'hook-1.sh') -Value $check.Replace('LOCK', $script:Lock);
+            Invoke-Publish $script:F | Should -Be 0;
+            (Get-Content -LiteralPath (Join-Path $script:F.Stub 'lock-state.txt') -Raw).Trim() | Should -Be 'fresh';
+        }
+
+        Context 'working directory' {
+            BeforeEach {
+                # A repository on branch feature whose one commit names issue 1; origin holds main.
+                $script:Repo = Join-Path $script:F.Dir 'repo';
+                $bare = Join-Path $script:F.Dir 'origin.git';
+                New-Item -ItemType Directory -Path $script:Repo | Out-Null;
+                & git init -q --bare -b main $bare 2>&1 | Out-Null;
+                $git = @('-C', $script:Repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false');
+                & git @git init -q -b main 2>&1 | Out-Null;
+                & git @git remote add origin $bare 2>&1 | Out-Null;
+                & git @git commit -q --allow-empty -m base 2>&1 | Out-Null;
+                & git @git push -q origin main 2>&1 | Out-Null;
+                & git @git switch -q -c feature 2>&1 | Out-Null;
+                & git @git commit -q --allow-empty -m 'work #1' 2>&1 | Out-Null;
+                Write-TextTranscript $script:F @(, @(0, 10, 'no issue named'));
+            }
+
+            It 'takes the working directory from the store when the payload has none' {
+                Write-RawStore $script:F @{ cwd = $script:Repo; project = 'tmsdk/example/app'; branch = 'feature' };
+                Invoke-Publish $script:F | Should -Be 0;
+                Get-Calls $script:F | Should -Be @('POST projects/tmsdk%2Fexample%2Fapp/issues/1/notes');
+            }
+
+            It 'prefers the working directory of the payload' {
+                Write-RawStore $script:F @{ cwd = (Join-Path $script:F.Dir 'elsewhere'); project = 'tmsdk/example/app'; branch = 'feature' };
+                $json = @{ session_id = 's1'; transcript_path = $script:F.Transcript; cwd = $script:Repo } | ConvertTo-Json -Compress;
+                Invoke-Publish $script:F $json | Should -Be 0;
+                Get-Calls $script:F | Should -Be @('POST projects/tmsdk%2Fexample%2Fapp/issues/1/notes');
+            }
         }
     }
 

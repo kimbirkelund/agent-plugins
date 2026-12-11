@@ -213,4 +213,25 @@ Describe 'Measure-SessionTime' {
             { & $script:ScriptPath -TranscriptPath $transcript -StorePath $store } | Should -Throw '*no assignment*';
         }
     }
+
+    Context 'discovered assignment' {
+        It 'credits every turn to the discovered issue when the store has no assignment' {
+            $transcript = New-Transcript -Entries @((prompt 0), (Reply 60), (prompt 120), (Reply 180));
+            $store = New-Store -Assignments @();
+            @{ schemaVersion = 1; assignment = @{ from = (At -30); primary = $script:IssueB; source = 'transcript' } } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path (Split-Path $store) 'store.discovery.json');
+            $r = & $script:ScriptPath -TranscriptPath $transcript -StorePath $store;
+            $r.issues.Count | Should -Be 1;
+            $r.issues[0].url | Should -Be $script:IssueB;
+            $r.issues[0].workingSeconds | Should -Be 120;
+            $r.untrackedSeconds | Should -Be 0;
+        }
+
+        It 'prefers the store assignment over the discovered one' {
+            $transcript = New-Transcript -Entries @((prompt 0), (Reply 60));
+            $store = New-Store -Assignments @((New-Assignment 0));
+            @{ schemaVersion = 1; assignment = @{ from = (At 0); primary = $script:IssueB; source = 'transcript' } } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path (Split-Path $store) 'store.discovery.json');
+            $r = & $script:ScriptPath -TranscriptPath $transcript -StorePath $store;
+            $r.issues[0].url | Should -Be $script:IssueA;
+        }
+    }
 }
