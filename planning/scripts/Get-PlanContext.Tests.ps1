@@ -98,7 +98,7 @@ BeforeAll {
 
     function New-PlanFile
     {
-        param($Fixture, [string]$Name, [string]$Status = 'PLANNING', [string]$Branch, [string]$StacksOn, [string]$Title = 'a plan', [string]$Updated = '2026-09-01', [switch]$ListForm)
+        param($Fixture, [string]$Name, [string]$Status = 'PLANNING', [string]$Branch, [string]$StacksOn, [string]$Title = 'a plan', [string]$Updated = '2026-09-01', [string[]]$Issue = @(), [switch]$WrapIssue, [switch]$ListForm)
 
         New-Item -ItemType Directory -Path $Fixture.PlanDir -Force | Out-Null;
         $m = if ($ListForm) { '- ' } else { '' };
@@ -108,6 +108,10 @@ BeforeAll {
         if ($Updated) { $lines += "${m}Updated: $Updated" }
         if ($Branch) { $lines += "${m}Branch: $Branch" }
         if ($StacksOn) { $lines += "${m}Stacks-on: $StacksOn" }
+        foreach ($url in $Issue)
+        {
+            if ($WrapIssue) { $lines += "${m}Issue:"; $lines += "  $url" } else { $lines += "${m}Issue: $url" }
+        }
         $lines += @('', '## Goal', '', 'something');
         $lines -join "`n" | Set-Content -LiteralPath (Join-Path $Fixture.PlanDir $Name);
     }
@@ -298,6 +302,86 @@ Describe 'Get-PlanContext' {
             $candidate.Status | Should -Be 'DONE';
             $candidate.Branch | Should -Be 'kbi/one';
             $candidate.Updated | Should -Be '2026-09-01';
+        }
+    }
+
+    Context 'issues' {
+
+        It 'reports an empty Issues array when there is no Issue item' {
+            $f = New-Fixture;
+            New-PlanFile $f -Name 'p.md';
+
+            $candidate = @((Invoke-Context $f).Candidates)[0];
+
+            @($candidate.Issues) | Should -HaveCount 0;
+        }
+
+        It 'reports one Issue item in the list form' {
+            $f = New-Fixture;
+            New-PlanFile $f -Name 'p.md' -Issue 'https://example.com/g/w/issues/7' -ListForm;
+
+            $candidate = @((Invoke-Context $f).Candidates)[0];
+
+            @($candidate.Issues) | Should -HaveCount 1;
+            $candidate.Issues[0] | Should -Be 'https://example.com/g/w/issues/7';
+        }
+
+        It 'reports one Issue item in the bare form' {
+            $f = New-Fixture;
+            New-PlanFile $f -Name 'p.md' -Issue 'https://example.com/g/w/issues/7';
+
+            @((Invoke-Context $f).Candidates)[0].Issues | Should -Be @('https://example.com/g/w/issues/7');
+        }
+
+        It 'reports several Issue items in order' {
+            $f = New-Fixture;
+            New-PlanFile $f -Name 'p.md' -Issue 'https://example.com/a/1', 'https://example.com/b/2', 'https://example.com/c/3' -ListForm;
+
+            @((Invoke-Context $f).Candidates)[0].Issues | Should -Be @('https://example.com/a/1', 'https://example.com/b/2', 'https://example.com/c/3');
+        }
+
+        It 'reads a URL wrapped onto the next indented line, in both forms' {
+            $f = New-Fixture;
+            New-PlanFile $f -Name 'a.md' -Issue 'https://example.com/a/1', 'https://example.com/b/2' -WrapIssue -ListForm;
+            New-PlanFile $f -Name 'b.md' -Issue 'https://example.com/c/3' -WrapIssue;
+
+            $candidates = @((Invoke-Context $f).Candidates);
+
+            ($candidates | Where-Object Name -EQ 'a.md').Issues | Should -Be @('https://example.com/a/1', 'https://example.com/b/2');
+            ($candidates | Where-Object Name -EQ 'b.md').Issues | Should -Be @('https://example.com/c/3');
+        }
+
+        It 'does not let a wrapped Issue swallow the next header item' {
+            $f = New-Fixture;
+            New-Item -ItemType Directory -Path $f.PlanDir -Force | Out-Null;
+            $text = "# Plan: a plan`n`n- Status: PLANNING`n- Issue:`n  https://example.com/a/1`n- Branch: kbi/x`n`n## Goal`n`nsomething";
+            $text | Set-Content -LiteralPath (Join-Path $f.PlanDir 'p.md');
+
+            $candidate = @((Invoke-Context $f).Candidates)[0];
+
+            $candidate.Issues | Should -Be @('https://example.com/a/1');
+            $candidate.Branch | Should -Be 'kbi/x';
+        }
+
+        It 'captures nothing for an empty Issue followed by an unindented line' {
+            $f = New-Fixture;
+            New-Item -ItemType Directory -Path $f.PlanDir -Force | Out-Null;
+            $text = "# Plan: a plan`n`n- Status: PLANNING`n- Issue:`nhttps://example.com/a/1`n`n## Goal`n`nsomething";
+            $text | Set-Content -LiteralPath (Join-Path $f.PlanDir 'p.md');
+
+            @((Invoke-Context $f).Candidates)[0].Issues | Should -HaveCount 0;
+        }
+
+        It 'ignores an Issue item after the first section heading' {
+            $f = New-Fixture;
+            New-Item -ItemType Directory -Path $f.PlanDir -Force | Out-Null;
+            $text = "# Plan: a plan`n`n- Status: PLANNING`n- Issue: https://example.com/a/1`n`n## Goal`n`n- Issue: https://example.com/body/2`n- Branch: body/branch";
+            $text | Set-Content -LiteralPath (Join-Path $f.PlanDir 'p.md');
+
+            $candidate = @((Invoke-Context $f).Candidates)[0];
+
+            $candidate.Issues | Should -Be @('https://example.com/a/1');
+            $candidate.Branch | Should -BeNullOrEmpty;
         }
     }
 

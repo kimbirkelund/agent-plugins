@@ -82,6 +82,8 @@ BeforeAll {
             [int]$Steps = 0,
             [string[]]$OpenQuestions = @(),
             [string[]]$Markers = @(),
+            [string[]]$Issue = @(),
+            [switch]$WrapIssue,
             [switch]$ListForm
         )
 
@@ -93,6 +95,10 @@ BeforeAll {
         # never got one — the one header field that crosses JSON as null.
         if ($Updated) { $lines += "${m}Updated: $Updated" }
         if ($Branch) { $lines += "${m}Branch: $Branch" }
+        foreach ($url in $Issue)
+        {
+            if ($WrapIssue) { $lines += "${m}Issue:"; $lines += "  $url" } else { $lines += "${m}Issue: $url" }
+        }
         $lines += @('', '## Goal', '', $Goal, '', '## Steps', '');
         for ($i = 1; $i -le $Steps; $i++) { $lines += "$i. do thing $i" }
         $lines += @('', '## Open questions', '');
@@ -284,6 +290,23 @@ Describe 'Get-PlanList' {
             $plan.Branch | Should -Be 'feat/parser';
             $plan.Updated | Should -Be '2026-09-07';
             $plan.Key | Should -Be 'A';
+        }
+
+        It 'copies Issues to each plan, empty when there is none' {
+            $f = New-Fixture;
+            New-PlanFile $f -Name 'a-none.md' -Updated '2026-09-01';
+            New-PlanFile $f -Name 'b-one.md' -Updated '2026-09-02' -Issue 'https://example.com/a/1';
+            New-PlanFile $f -Name 'c-many.md' -Updated '2026-09-03' -Issue 'https://example.com/a/1', 'https://example.com/b/2' -ListForm;
+            New-PlanFile $f -Name 'd-wrapped.md' -Updated '2026-09-04' -Issue 'https://example.com/w/9' -WrapIssue -ListForm;
+            New-PlanFile $f -Name 'e-wrapped-bare.md' -Updated '2026-09-05' -Issue 'https://example.com/w/10' -WrapIssue;
+
+            $plans = @((Invoke-List $f).Plans);
+
+            @(($plans | Where-Object Name -EQ 'a-none.md').Issues) | Should -HaveCount 0;
+            @(($plans | Where-Object Name -EQ 'b-one.md').Issues) | Should -Be @('https://example.com/a/1');
+            @(($plans | Where-Object Name -EQ 'c-many.md').Issues) | Should -Be @('https://example.com/a/1', 'https://example.com/b/2');
+            @(($plans | Where-Object Name -EQ 'd-wrapped.md').Issues) | Should -Be @('https://example.com/w/9');
+            @(($plans | Where-Object Name -EQ 'e-wrapped-bare.md').Issues) | Should -Be @('https://example.com/w/10');
         }
 
         It 'leaves a spent plan without a key' {

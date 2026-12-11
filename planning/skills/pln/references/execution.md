@@ -226,20 +226,22 @@ Three consequences the two halves have to agree on:
 The header block is a list, one item per field, and each item has one owner. A
 plan in the old bare form (`Status: ...`) is converted by the next save:
 
-| Item           | Written by                        | Meaning                                                                 |
-| -------------- | --------------------------------- | ----------------------------------------------------------------------- |
-| `Status:`      | both, per the table below         | Where the plan is in its life.                                          |
-| `Updated:`     | `/pln`, on every write            | Date of the last planning change, from `date +%F`.                      |
-| `Repo:`        | `/pln`, once at creation          | The repository the plan is about. The file no longer sits in it.        |
-| `Branch:`      | `/oimpl`, or `/impl` run directly | Where the work lands. Also how a fresh `/impl` finds this plan.         |
-| `Base:`        | `/impl`, before the first commit  | The `git rebase --autosquash` target for rolled-up fixups.              |
-| `Stacks-on:`   | `/pln`, only when the user asks   | File name of a `DONE` plan whose branch this plan continues.            |
-| `Starts-from:` | `/pln`, only when the user asks   | The branch `/impl` puts the plan's branch on before it records `Base:`. |
+| Item           | Written by                                | Meaning                                                                     |
+| -------------- | ----------------------------------------- | --------------------------------------------------------------------------- |
+| `Status:`      | both, per the table below                 | Where the plan is in its life.                                              |
+| `Updated:`     | `/pln`, on every write                    | Date of the last planning change, from `date +%F`.                          |
+| `Repo:`        | `/pln`, once at creation                  | The repository the plan is about. The file no longer sits in it.            |
+| `Branch:`      | `/oimpl`, or `/impl` run directly         | Where the work lands. Also how a fresh `/impl` finds this plan.             |
+| `Base:`        | `/impl`, before the first commit          | The `git rebase --autosquash` target for rolled-up fixups.                  |
+| `Stacks-on:`   | `/pln`, only when the user asks           | File name of a `DONE` plan whose branch this plan continues.                |
+| `Starts-from:` | `/pln`, only when the user asks           | The branch `/impl` puts the plan's branch on before it records `Base:`.     |
+| `Issue:`       | `/pln`, only when the user names an issue | The tracker issue the plan belongs to, as a full URL. Optional; may repeat. |
 
-`/pln` never writes `Branch:` or `Base:` and never drops them, or `Stacks-on:`
-or `Starts-from:`, when revising a plan that is already in flight. `/impl` and
-`/oimpl` never write `Repo:`, and `/oimpl` writes neither `Base:` nor `Status:`
-— when it is done the run still has not started.
+`/pln` never writes `Branch:` or `Base:` and never drops them, or `Stacks-on:`,
+`Starts-from:` or `Issue:`, when revising a plan that is already in flight.
+`/impl` and `/oimpl` never write `Repo:` and never write or drop `Issue:`, and
+`/oimpl` writes neither `Base:` nor `Status:` — when it is done the run still
+has not started.
 
 One section of the body has the same ownership. **`## Divergences` belongs to
 `/impl`.** It is created on the first divergence, holds one bullet per entry,

@@ -729,6 +729,35 @@ Describe 'Save-Plan' {
 
         Context 'with the real prettier' {
 
+            It 'keeps an Issue URL longer than 80 columns readable through Get-PlanContext' {
+                $f = New-Fixture -Existing;
+                $url = 'https://gitlab.example.com/some-group/some-subgroup/some-project/-/issues/123456?query=' + ('x' * 40);
+                $url.Length | Should -BeGreaterThan 80;
+                $content = "# Plan: long issue`
+`
+- Status: PLANNING`
+- Updated: 2026-12-11`
+- Issue: $url`
+`
+## Goal`
+`
+something`
+";
+                Write-Plan $f -Name 'new.md' -Content $content;
+
+                $result = Invoke-SavePlan $f;
+
+                $result.Committed | Should -BeTrue;
+                $committed = git -C $f.PlansRepo show 'HEAD:widget/new.md' | Out-String;
+                $committed | Should -BeLike "*$url*";
+                # Prettier wrapped the item, so the reader's next-line path is what runs.
+                $committed | Should -Match ('- Issue:\r?\n\s+' + [regex]::Escape($url));
+
+                $context = & (Join-Path $PSScriptRoot 'Get-PlanContext.ps1') -Path $f.RepoRoot | ConvertFrom-Json;
+                $candidate = @($context.Candidates) | Where-Object Name -EQ 'new.md';
+                @($candidate.Issues) | Should -Be @($url);
+            }
+
             BeforeAll {
                 if (-not (Get-Command prettier -CommandType Application -ErrorAction SilentlyContinue))
                 {
