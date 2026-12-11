@@ -181,8 +181,9 @@ is absent until one issue is recorded.
 After every turn, the `Stop` hook runs `scripts/Publish-SessionTime.ps1` in the
 background. It posts how the session's time was spent as a comment on each
 tracked issue, as whoever `glab` is authenticated as: one comment per session
-per issue, edited in place afterwards. Editing sends no notification. The time
-is recomputed from scratch from the transcript and the store on every run.
+per issue, edited in place afterwards, plus one total comment per issue. Editing
+sends no notification. The time is recomputed from scratch from the transcript
+and the store on every run.
 
 ### Categories
 
@@ -206,8 +207,31 @@ assignments in which it was primary. An issue that was only ever secondary gets
 a short comment saying that the session also progressed it and naming the issues
 where its time is tracked.
 
+### The total
+
+Each time a run creates or edits a session comment on an issue,
+`scripts/Publish-IssueTotal.ps1` brings that issue's total comment up to date.
+It reads every comment on the issue from GitLab, sums the three categories of
+every session comment on it, from every author and every session, by the minutes
+those comments display, and shows the sum with the number of sessions. A session
+comment without the table, the short one that only names where the time is
+tracked, is not counted. An issue with no countable session comment gets no
+total. A run that changes no session comment makes no extra call.
+
+The current user's newest total comment is edited in place while nothing but
+system notes and other totals came after it, and only when the body changed.
+When any other comment came after it, or the user has no total yet, a new total
+is posted; that notifies the issue's participants, while editing does not. In
+both cases every other total comment on the issue is then deleted.
+
+Only a comment's author can delete it. A total by another author therefore
+stays, and may be out of date; a refused delete is ignored. A failure in the
+total step is logged and does not undo the session comment. It is not retried
+until that session comment next changes.
+
 ### Bookkeeping
 
+- The total has no local state: its ID and body come from GitLab on every run.
 - `<state root>/sessions/<session id>.notes.json` maps each issue URL to the ID
   and the body hash of its comment. A comment is edited only when the body
   changed. A comment deleted on GitLab is posted again the next time its body
