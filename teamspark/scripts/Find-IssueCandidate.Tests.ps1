@@ -146,6 +146,74 @@ Describe 'Find-IssueCandidate' {
         }
     }
 
+    Context 'discovery announcements' {
+        BeforeEach {
+            $script:Url = 'https://gitlab.com/tmsdk/example/app/-/issues/21';
+            $script:DiscoveryFile = Join-Path $TestDrive 'state' 'sessions' 'sess-1.discovery.json';
+            Invoke-Hook -EventName SessionStart -Cwd $script:Repo | Out-Null;
+        }
+
+        It 'announces an automatic assignment once, naming the issue and where it was found' {
+            Set-Content -LiteralPath $script:DiscoveryFile -Value (@{ schemaVersion = 1; assignment = @{ from = '2026-12-01T09:00:00Z'; primary = $script:Url; source = 'branch-mr' } } | ConvertTo-Json -Depth 5);
+            $first = Get-Context (Invoke-Hook -Prompt 'hello' -Cwd $script:Repo);
+            $first | Should -Match 'time is being posted to https://gitlab.com/tmsdk/example/app/-/issues/21';
+            $first | Should -Match 'the merge request of the branch';
+            $first | Should -Match 'track-issue';
+            $first | Should -Match 'no issue applies';
+            Get-Context (Invoke-Hook -Prompt 'again' -Cwd $script:Repo) | Should -Be '';
+            Get-Context (Invoke-Hook -EventName SessionStart -Cwd $script:Repo) | Should -Be '';
+            (Get-Store).hinted | Should -Contain "auto:$($script:Url)";
+        }
+
+        It 'names each source in words' {
+            $expected = @{ 'earlier-session' = 'earlier session'; 'plan-file' = 'plan file'; 'commit-message' = 'commit message'; 'transcript' = 'earlier in this session' };
+            foreach ($source in $expected.Keys)
+            {
+                $id = "src-$source";
+                Invoke-Hook -EventName SessionStart -Cwd $script:Repo -SessionId $id | Out-Null;
+                $file = Join-Path $TestDrive 'state' 'sessions' "$id.discovery.json";
+                Set-Content -LiteralPath $file -Value (@{ assignment = @{ from = '2026-12-01T09:00:00Z'; primary = $script:Url; source = $source } } | ConvertTo-Json -Depth 5);
+                Get-Context (Invoke-Hook -Prompt 'x' -Cwd $script:Repo -SessionId $id) | Should -Match $expected[$source];
+            }
+        }
+
+        It 'announces several candidates once through the usual hint, naming the source' {
+            $other = 'https://gitlab.com/tmsdk/example/app/-/issues/22';
+            Set-Content -LiteralPath $script:DiscoveryFile -Value (@{ schemaVersion = 1; candidates = @(@{ url = $script:Url; source = 'plan-file'; tier = 3 }, @{ url = $other; source = 'plan-file'; tier = 3 }) } | ConvertTo-Json -Depth 5);
+            $first = Get-Context (Invoke-Hook -Prompt 'hello' -Cwd $script:Repo);
+            $first | Should -Match 'may be working on these';
+            $first | Should -Match 'issues/21\b.*from a plan file';
+            $first | Should -Match 'issues/22\b.*from a plan file';
+            Get-Context (Invoke-Hook -Prompt 'again' -Cwd $script:Repo) | Should -Be '';
+        }
+
+        It 'announces nothing when the model has recorded an assignment, none included' {
+            Set-Content -LiteralPath $script:DiscoveryFile -Value (@{ assignment = @{ from = '2026-12-01T09:00:00Z'; primary = $script:Url; source = 'transcript' } } | ConvertTo-Json -Depth 5);
+            $store = Get-Store;
+            $store.assignments = @(@{ from = '2026-12-01T09:00:00Z'; primary = $null; secondary = @() });
+            Set-Content -LiteralPath (Join-Path $TestDrive 'state' 'sessions' 'sess-1.json') -Value ($store | ConvertTo-Json -Depth 10);
+            Get-Context (Invoke-Hook -Prompt 'hello' -Cwd $script:Repo) | Should -Be '';
+            (Get-Store).hinted | Should -Not -Contain "auto:$($script:Url)";
+        }
+
+        It 'treats an unreadable discovery file as absent and still records the prompt' {
+            Set-Content -LiteralPath $script:DiscoveryFile -Value '{"assignment": ';
+            Get-Context (Invoke-Hook -Prompt 'hello' -Cwd $script:Repo) | Should -Be '';
+            @((Get-Store).prompts).Count | Should -Be 1;
+        }
+
+        It 'never writes the discovery file' {
+            $content = (@{ assignment = @{ from = '2026-12-01T09:00:00Z'; primary = $script:Url; source = 'transcript' } } | ConvertTo-Json -Depth 5);
+            Set-Content -LiteralPath $script:DiscoveryFile -Value $content;
+            Invoke-Hook -Prompt 'hello' -Cwd $script:Repo | Out-Null;
+            (Get-Content -LiteralPath $script:DiscoveryFile -Raw).Trim() | Should -Be $content.Trim();
+        }
+
+        It 'announces nothing without a discovery file' {
+            Get-Context (Invoke-Hook -Prompt 'hello' -Cwd $script:Repo) | Should -Be '';
+        }
+    }
+
     Context 'branch candidate' {
         It 'uses a numbered branch with an SSH tmsdk remote' {
             $repo = New-Repo -Name 'ssh' -Branch '123-fix' -Remote 'git@gitlab.com:tmsdk/example/app.git';

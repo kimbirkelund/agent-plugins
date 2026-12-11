@@ -105,6 +105,77 @@ means the time from there is untracked, and so is the time before the first
 or after its own `from`, which is how an earlier wrong call is corrected. A
 script keeps every property it does not own when it rewrites the file.
 
+## Automatic discovery
+
+A session gets its time tracked even when nobody names the issue: a branch
+reviewed in a fresh session, or a plan written in one session and implemented in
+another. The async `Stop` hook runs `scripts/Find-SessionIssue.ps1` once per
+pass, inside the publish lock, until the session has an issue. It does nothing
+once the store has any assignment, `-None` included, or discovery has already
+assigned one.
+
+### Sources
+
+Sources are ranked. The first tier that has any `SPARK`-labelled issue decides:
+exactly one issue is recorded, several are only hinted.
+
+1. `branch-mr`: the merge request of the checked-out branch, found with
+   `glab api` by source branch in any state. The lookup is reused for the same
+   branch for 5 minutes (`-MergeRequestLookupMinutes`).
+2. `earlier-session`: the last primary of the most recently written earlier
+   session with the same project and branch.
+3. `plan-file`: `*plan*.md` in the repository root, and plan files outside the
+   repository that a prompt or a response names: an absolute or `~/` path ending
+   in `.md`, with `plan` in it, that exists and is at most 1 MB. At most 10 are
+   read.
+4. `commit-message`: commits of the branch since `origin/<default branch>`, at
+   most 200.
+5. `transcript`: issue and merge request URLs in prompts, responses, tool input
+   and tool output.
+
+Tiers 1, 2 and 4 are skipped on the default branch and on a detached HEAD. Bare
+`#n` and `!n` count only in commit messages; in the transcript and plan files
+only URLs and `tmsdk/<path>#n` do. Merge request references resolve like the
+skill does, at most 5 new resolutions per run, and issues are checked for the
+`SPARK` label, at most 10 new checks per run; both are cached.
+
+A tier whose lookups did not finish decides nothing: a failed label check, or a
+merge request left unresolved by a `glab` failure or by the 5 per run budget, or
+a label left unchecked by the 10 per run budget. It records its candidates only,
+no lower tier decides past it, and the next run tries again. A `glab` failure
+never fails the publish; it goes to `publish.log`.
+
+An automatic assignment is final until the model calls `track-issue`, which
+replaces it for the whole session, earlier turns too. The next prompt tells the
+model what was found, once: the issue and the source for an assignment, the
+usual hint for candidates.
+
+### The discovery file
+
+`<state root>/sessions/<session id>.discovery.json`, written only by discovery,
+through a temp file and a rename. `Get-SessionAssignment.ps1` gives the store's
+assignments, else the discovered one; an unreadable file counts as absent and is
+replaced on the next run.
+
+```json
+{
+  "schemaVersion": 1,
+  "transcriptLines": 0,
+  "mrLookup": { "branch": "", "checkedAt": "", "mrUrl": null },
+  "mrIssues": { "<mr url>": ["<issue url>"] },
+  "labels": { "<issue url>": true },
+  "transcriptRefs": { "issues": [], "mergeRequests": [] },
+  "transcriptPlanPaths": [],
+  "candidates": [{ "url": "", "source": "", "tier": 1 }],
+  "assignment": { "from": "<store startedAt>", "primary": "", "source": "" }
+}
+```
+
+`transcriptLines` counts the transcript lines already read. `transcriptRefs` and
+`transcriptPlanPaths` keep what those lines held, so a later run reads only new
+lines. `candidates` holds the `SPARK` issues of the deciding tier. `assignment`
+is absent until one issue is recorded.
+
 ## Session time
 
 After every turn, the `Stop` hook runs `scripts/Publish-SessionTime.ps1` in the

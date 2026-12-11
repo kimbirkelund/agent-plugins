@@ -14,6 +14,18 @@ Keep a per-session record of the `gitlab.com/tmsdk` issues this session's work
 is progressing: one primary issue and any secondary ones, each from the time the
 work on it started. A later step reads that record; this skill only writes it.
 
+## Automatic assignment
+
+When nothing has been recorded, teamspark looks for the session's issue itself
+after each turn and posts the session's time to it from the session start. A
+hint then says that the time is being posted to an issue and where it was found.
+Check that against the work: when it is right, do nothing.
+
+Any call to this skill's script replaces the automatic assignment for the whole
+session, the turns before the call included. Call it to change the issue, or
+with `-None` when no issue applies. Once the script has recorded anything,
+including `-None`, discovery never assigns again.
+
 ## References
 
 An issue can reach the session as a URL, as `#1234`, as a merge request URL or

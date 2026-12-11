@@ -8,6 +8,11 @@
     session id, transcript path and working directory. `startedAt` is set when the store is
     created and never changed. Each UserPromptSubmit appends the current time to `prompts`.
 
+    Discovery's result is announced once: the file `<session id>.discovery.json` beside the store
+    (never written here, unreadable counts as absent) names either the issue the session's time is
+    posted to automatically, or several candidates. Nothing is announced once the model has
+    recorded an assignment.
+
     Candidates come from the prompt (issue URLs, merge request URLs, `#<digits>` and
     `!<digits>`, optionally with a project path) and from the branch name (`<digits>-...`). A
     bare short reference is read against the `origin` remote of the working directory, and is
@@ -230,11 +235,69 @@ try
         }
     }
 
+    # What discovery found, announced once each. The model's own record always wins, so nothing
+    # is announced for a session that has one. An unreadable or missing file counts as absent.
+    $announcement = $null;
+    if ($assignments.Count -eq 0)
+    {
+        $discoveryFile = Join-Path (Split-Path $storeFile) "$safeSession.discovery.json";
+        $discovery = $null;
+        try
+        {
+            if (Test-Path -LiteralPath $discoveryFile -PathType Leaf)
+            {
+                $discovery = Get-Content -LiteralPath $discoveryFile -Raw | ConvertFrom-Json -AsHashtable;
+            }
+        }
+        catch
+        {
+            $discovery = $null;
+        }
+        if ($discovery -is [System.Collections.IDictionary])
+        {
+            $sourceText = @{
+                'branch-mr'       = 'the merge request of the branch'
+                'earlier-session' = 'an earlier session on this branch'
+                'plan-file'       = 'a plan file'
+                'commit-message'  = 'a commit message of the branch'
+                'transcript'      = 'earlier in this session'
+            };
+            $automatic = $discovery['assignment'];
+            if ($automatic -is [System.Collections.IDictionary] -and $automatic['primary'])
+            {
+                $key = "auto:$($automatic['primary'])";
+                if ($hinted -notcontains $key)
+                {
+                    $hinted += $key;
+                    $where = $sourceText[[string] $automatic['source']];
+                    if (-not $where) { $where = 'the session' }
+                    $announcement = "Teamspark: this session's time is being posted to $($automatic['primary']), found in $where. Use the teamspark:track-issue skill to change it, or to record that no issue applies.";
+                }
+            }
+            else
+            {
+                foreach ($item in @($discovery['candidates']))
+                {
+                    if ($item -is [System.Collections.IDictionary] -and $item['url'])
+                    {
+                        $where = $sourceText[[string] $item['source']];
+                        if (-not $where) { $where = 'the session' }
+                        Add-Candidate $candidates 'issue' ([string] $item['url']) $where;
+                    }
+                }
+            }
+        }
+    }
+
     $fresh = @($candidates | Where-Object { $hinted -notcontains $_.Url -and $tracked -notcontains $_.Url });
     $hinted += @($fresh | ForEach-Object { $_.Url });
     $store['hinted'] = $hinted;
 
     $parts = @();
+    if ($announcement)
+    {
+        $parts += $announcement;
+    }
     $issues = @($fresh | Where-Object { $_.Kind -eq 'issue' });
     $requests = @($fresh | Where-Object { $_.Kind -eq 'mr' });
     if ($issues.Count -gt 0)
