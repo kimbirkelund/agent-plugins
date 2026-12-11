@@ -500,6 +500,129 @@ Describe 'Get-PlanContext' {
         }
     }
 
+    Context 'branch plans' {
+
+        BeforeAll {
+            function Get-Names($Context) { return @(@($Context.BranchPlans) | ForEach-Object { $_.Name }) }
+        }
+
+        It 'lists the one plan with the branch' {
+            $f = New-Fixture -NoOrigin -Branch 'kbi/feature';
+            New-PlanFile $f -Name '2026-09-01-one.md' -Branch 'kbi/feature';
+
+            $context = Invoke-Context $f;
+
+            Get-Names $context | Should -Be @('2026-09-01-one.md');
+            $context.BranchPlans[0].Path | Should -Be (Join-Path $f.PlanDir '2026-09-01-one.md');
+        }
+
+        It 'is an empty array when no plan has the branch' {
+            $f = New-Fixture -NoOrigin -Branch 'kbi/feature';
+            New-PlanFile $f -Name '2026-09-01-one.md' -Status 'PLANNING' -Branch 'kbi/other';
+
+            $context = Invoke-Context $f;
+
+            $context.PlanMatch | Should -Be 'only-active';
+            @($context.BranchPlans).Count | Should -Be 0;
+        }
+
+        It 'is an empty array when there is no plan directory' {
+            $f = New-Fixture -NoOrigin -Branch 'kbi/feature';
+
+            $context = Invoke-Context $f;
+
+            @($context.BranchPlans).Count | Should -Be 0;
+        }
+
+        It 'serialises as a JSON array when empty and when it has one entry' {
+            $f = New-Fixture -NoOrigin -Branch 'kbi/feature';
+            $empty = & $script:ScriptPath -Path $f.RepoRoot;
+            $empty | Should -Match '"BranchPlans":\s*\[\s*\]';
+
+            New-PlanFile $f -Name '2026-09-01-one.md' -Branch 'kbi/feature';
+            $one = & $script:ScriptPath -Path $f.RepoRoot;
+            $one | Should -Match '"BranchPlans":\s*\[\s*\{';
+        }
+
+        It 'lists an owner and its stacked plan, owner first, and keeps PlanMatch' {
+            $f = New-Fixture -NoOrigin -Branch 'kbi/feature';
+            New-PlanFile $f -Name '2026-09-02-top.md' -Branch 'kbi/feature' -StacksOn '2026-09-01-base.md';
+            New-PlanFile $f -Name '2026-09-01-base.md' -Status 'DONE' -Branch 'kbi/feature';
+
+            $context = Invoke-Context $f;
+
+            Get-Names $context | Should -Be @('2026-09-01-base.md', '2026-09-02-top.md');
+            $context.PlanMatch | Should -Be 'branch';
+            Split-Path $context.PlanPath -Leaf | Should -Be '2026-09-02-top.md';
+        }
+
+        It 'lists a stacked plan with no Branch line after its owner' {
+            $f = New-Fixture -NoOrigin -Branch 'kbi/feature';
+            New-PlanFile $f -Name '2026-09-01-zeta.md' -Status 'DONE' -Branch 'kbi/feature';
+            New-PlanFile $f -Name '2026-09-00-alpha.md' -StacksOn '2026-09-01-zeta.md';
+
+            Get-Names (Invoke-Context $f) | Should -Be @('2026-09-01-zeta.md', '2026-09-00-alpha.md');
+        }
+
+        It 'lists a three-plan chain in chain order' {
+            $f = New-Fixture -NoOrigin -Branch 'kbi/feature';
+            New-PlanFile $f -Name '2026-09-01-c.md' -Status 'DONE' -StacksOn '2026-09-02-b.md';
+            New-PlanFile $f -Name '2026-09-02-b.md' -Status 'DONE' -StacksOn '2026-09-03-a.md';
+            New-PlanFile $f -Name '2026-09-03-a.md' -Status 'DONE' -Branch 'kbi/feature';
+
+            Get-Names (Invoke-Context $f) | Should -Be @('2026-09-03-a.md', '2026-09-02-b.md', '2026-09-01-c.md');
+        }
+
+        It 'lists two plans sharing the branch by Name and stays ambiguous' {
+            $f = New-Fixture -NoOrigin -Branch 'kbi/feature';
+            New-PlanFile $f -Name '2026-09-02-two.md' -Status 'DONE' -Branch 'kbi/feature';
+            New-PlanFile $f -Name '2026-09-01-one.md' -Status 'DONE' -Branch 'kbi/feature';
+
+            $context = Invoke-Context $f;
+
+            Get-Names $context | Should -Be @('2026-09-01-one.md', '2026-09-02-two.md');
+            $context.PlanMatch | Should -Be 'ambiguous';
+        }
+
+        It 'lists all three when two plans stack on the same owner' {
+            $f = New-Fixture -NoOrigin -Branch 'kbi/feature';
+            New-PlanFile $f -Name '2026-09-03-right.md' -StacksOn '2026-09-05-base.md';
+            New-PlanFile $f -Name '2026-09-04-left.md' -StacksOn '2026-09-05-base.md';
+            New-PlanFile $f -Name '2026-09-05-base.md' -Status 'DONE' -Branch 'kbi/feature';
+
+            Get-Names (Invoke-Context $f) | Should -Be @('2026-09-05-base.md', '2026-09-03-right.md', '2026-09-04-left.md');
+        }
+
+        It 'lists both plans of a stack cycle, first by Name first, and terminates' {
+            $f = New-Fixture -NoOrigin -Branch 'kbi/feature';
+            New-PlanFile $f -Name '2026-09-02-y.md' -StacksOn '2026-09-01-x.md';
+            New-PlanFile $f -Name '2026-09-01-x.md' -Branch 'kbi/feature' -StacksOn '2026-09-02-y.md';
+
+            Get-Names (Invoke-Context $f) | Should -Be @('2026-09-01-x.md', '2026-09-02-y.md');
+        }
+
+        It 'is still the full set when -Plan selects one plan' {
+            $f = New-Fixture -NoOrigin -Branch 'kbi/feature';
+            New-PlanFile $f -Name '2026-09-01-base.md' -Status 'DONE' -Branch 'kbi/feature';
+            New-PlanFile $f -Name '2026-09-02-top.md' -StacksOn '2026-09-01-base.md';
+
+            $context = Invoke-Context $f @{ Plan = '2026-09-01-base' };
+
+            $context.PlanMatch | Should -Be 'selected';
+            Get-Names $context | Should -Be @('2026-09-01-base.md', '2026-09-02-top.md');
+        }
+
+        It 'lists plans of any status' {
+            $f = New-Fixture -NoOrigin -Branch 'kbi/feature';
+            New-PlanFile $f -Name '2026-09-01-a.md' -Status 'DONE' -Branch 'kbi/feature';
+            New-PlanFile $f -Name '2026-09-02-b.md' -Status 'PLANNING' -Branch 'kbi/feature';
+            New-PlanFile $f -Name '2026-09-03-c.md' -Status 'IMPLEMENTING' -Branch 'kbi/feature';
+            New-PlanFile $f -Name '2026-09-04-d.md' -Status 'ABANDONED' -Branch 'kbi/feature';
+
+            @(Get-Names (Invoke-Context $f)).Count | Should -Be 4;
+        }
+    }
+
     Context 'new plan paths' {
 
         It 'derives a dated, slugged path from the title' {

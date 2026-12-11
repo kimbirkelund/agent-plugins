@@ -2,16 +2,16 @@
 
 Plan-driven workflow. Eight commands and the scripts behind them:
 
-| Command        | Does                                                                                                                                                                                                                                                                                      |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/pln`         | Captures what is being discussed as a plan in the plans repository, then holds planning mode. `/pln <letter\|name>` refines an existing plan instead. Writes nothing else.                                                                                                                |
-| `/oimpl`       | Validates the plan, creates the worktree, writes it into the plan, and opens an interactive session there. Does not run the plan.                                                                                                                                                         |
-| `/impl`        | Runs the plan unattended in that session with a delegated team, from the gate to `DONE`. Lands one commit per step and records any divergence from the plan under `## Divergences` in the plan. Creates the branch itself when run directly on a plan without one.                        |
-| `/fnsh`        | Stays with a `DONE` plan's PR or MR until it is merged: fixes failures and required review comments the branch caused with pushed `fixup!` commits, reports the rest, rebases on a conflict with the default branch, and after the merge removes the worktree and runs the `finish` hook. |
-| `/ipln`        | Same conversation as `/pln`, but the deliverable is issues in this repository's own tracker — filed as soon as the text is worked out, then opened in the browser; changes are asked for in the conversation.                                                                             |
-| `/migrate-pln` | Moves an old working-tree `PLAN.md` into the plans repository, in the current format. One-shot, per plan.                                                                                                                                                                                 |
-| `/rewrt`       | Consumes `∫∫...∫∫` marker notes written into files.                                                                                                                                                                                                                                       |
-| `/list-plns`   | Lists this repository's plans — unfinished by default, in flight last, each with the letter `/pln` and `/oimpl` accept as a selector. Read-only.                                                                                                                                          |
+| Command        | Does                                                                                                                                                                                                                                                                                                                                                                                                             |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/pln`         | Captures what is being discussed as a plan in the plans repository, then holds planning mode. `/pln <letter\|name>` refines an existing plan instead. Writes nothing else.                                                                                                                                                                                                                                       |
+| `/oimpl`       | Validates the plan, creates the worktree, writes it into the plan, and opens an interactive session there. Does not run the plan.                                                                                                                                                                                                                                                                                |
+| `/impl`        | Runs the plan unattended in that session with a delegated team, from the gate to `DONE`. Lands one commit per step and records any divergence from the plan under `## Divergences` in the plan. Creates the branch itself when run directly on a plan without one.                                                                                                                                               |
+| `/fnsh`        | Stays with the branch's PR or MR until it is merged, judged against every plan for the branch (all must be `DONE`) or, with none, the request and the repository's own checks: fixes failures and required review comments the branch caused with pushed `fixup!` commits, reports the rest, rebases on a conflict with the default branch, and after the merge removes the worktree and runs the `finish` hook. |
+| `/ipln`        | Same conversation as `/pln`, but the deliverable is issues in this repository's own tracker — filed as soon as the text is worked out, then opened in the browser; changes are asked for in the conversation.                                                                                                                                                                                                    |
+| `/migrate-pln` | Moves an old working-tree `PLAN.md` into the plans repository, in the current format. One-shot, per plan.                                                                                                                                                                                                                                                                                                        |
+| `/rewrt`       | Consumes `∫∫...∫∫` marker notes written into files.                                                                                                                                                                                                                                                                                                                                                              |
+| `/list-plns`   | Lists this repository's plans — unfinished by default, in flight last, each with the letter `/pln` and `/oimpl` accept as a selector. Read-only.                                                                                                                                                                                                                                                                 |
 
 ## Plans live in their own repository
 
@@ -38,7 +38,8 @@ Two consequences:
   thinking moved, and several plans per repository cost nothing.
 
 `scripts/Get-PlanContext.ps1` is the only thing that knows the layout — it
-resolves the plans repository, decides which plan is current, and reads the
+resolves the plans repository, decides which plan is current, lists every plan
+that belongs to the checked-out branch as `BranchPlans`, and reads the
 configuration below. `scripts/Save-Plan.ps1` commits the plans repository under
 a standard message, holding a lock while it does and syncing with the remote
 from time to time (see below). `scripts/Migrate-Plan.ps1` moves a plan written
@@ -72,10 +73,18 @@ start point is applied to it afterwards.
 
 ## `/fnsh` shepherds the request to merge
 
-Run `/fnsh` in a plan's worktree once `/impl` has set `Status: DONE` and the
-branch has a pull request (GitHub) or merge request (GitLab). It refuses a plan
-that is not `DONE` and a checkout that is not the plan's `Branch:`. It does not
-create the request; with none for the branch it says so and stops.
+Run `/fnsh` in the branch's worktree once the branch has a pull request (GitHub)
+or merge request (GitLab). It uses every plan for the checked-out branch
+(`BranchPlans`, oldest first, a stacked plan after the plan it stacks on); where
+plans contradict each other the later one wins. An argument narrows it to the
+one plan it selects; a selected plan that is not in `BranchPlans` is refused. An
+argument that matches several plans lists them and stops, and one that matches
+none is reported, after which every plan in `BranchPlans` is used. Every plan in
+use must be `DONE`, or `/fnsh` refuses and points to `/impl`. When the branch
+has no plan it says so once and continues, judging by the request's title and
+description and the branch's commits, and verifying with the checks the
+repository documents. It does not create the request; with none for the branch
+it says so and stops.
 
 `scripts/Watch-PlanRequest.ps1` polls the request and prints one JSON event per
 line: `pipeline-failed`, `comments`, `conflict`, and the three that end the
@@ -88,16 +97,17 @@ a restarted watch repeats nothing. A job that fails again after a re-run gives
 no new event, on either forge.
 
 - **A failed pipeline** is classified. A failure the branch's changes caused is
-  fixed, verified with the plan's `Verify:` line, committed as a `fixup!` on the
-  commit that introduced the code (or, when no branch commit did, the one that
-  made the fix necessary), and pushed with a plain `git push`. An unrelated
-  failure is reported with its evidence and not fixed. A failure shown, with
-  evidence, to be intermittent and independent of the branch's diff is judged
-  flaky: `/fnsh` may retry that job, once per job per head commit, unless
-  another failure in the same event is the branch's fault or the job has no job
-  id. The run summary gives the evidence, whether the job was retried, a
-  suggestion for investigating the flake and, after a retry, a reminder that a
-  repeat failure will not be reported, so the job is worth a look.
+  fixed, verified with every distinct `Verify:` line of the plans in use,
+  committed as a `fixup!` on the commit that introduced the code (or, when no
+  branch commit did, the one that made the fix necessary), and pushed with a
+  plain `git push`. An unrelated failure is reported with its evidence and not
+  fixed. A failure shown, with evidence, to be intermittent and independent of
+  the branch's diff is judged flaky: `/fnsh` may retry that job, once per job
+  per head commit, unless another failure in the same event is the branch's
+  fault or the job has no job id. The run summary gives the evidence, whether
+  the job was retried, a suggestion for investigating the flake and, after a
+  retry, a reminder that a repeat failure will not be reported, so the job is
+  worth a look.
 - **Each review comment** gets a verdict with a reason: `required`,
   `correct-outside-plan`, `unclear` or `wrong`. Only `required` comments are
   fixed and pushed the same way. Every verdict goes to you in the session;
@@ -121,11 +131,11 @@ no new event, on either forge.
   could not be removed, or that is checked out in the main worktree, is kept.
   Then the `finish` hook runs.
 
-Each fix gets at most two rounds. `/fnsh` never writes to the plan, never
-squashes the `fixup!` commits, and writes nothing to the forge except `git push`
-and the retry of a job judged flaky. While the run is active, every turn ends
-with a numbered summary of everything handled since it started, with the pushed
-sha and time for each fix.
+Each fix gets at most two rounds. `/fnsh` never writes to a plan, never squashes
+the `fixup!` commits, and writes nothing to the forge except `git push` and the
+retry of a job judged flaky. While the run is active, every turn ends with a
+numbered summary of everything handled since it started, with the pushed sha and
+time for each fix.
 
 `/fnsh` stops when the request is merged, closed or missing, or when you post a
 prompt: it stops the watch, answers, and names any event it received but did not
@@ -266,10 +276,12 @@ tells you to open a session there yourself.
 ### `finish` — what runs after a request is merged
 
 Invoked by `/fnsh` once the request is merged, after the target branch is pulled
-and the plan's worktree is removed. Commands run from the repository root,
-because the worktree is gone. A skill gets the plan's absolute path as its
-argument. Use it for whatever your own wrap-up is: a notification, a ticket
-update, a cleanup script. Absent means nothing is invoked and nothing is said.
+and the branch's worktree is removed. Commands run from the repository root,
+because the worktree is gone. The hook gets the last plan in use, the top of the
+stack, and none when there is no plan: a skill gets that plan's absolute path as
+its argument, or no argument. Use it for whatever your own wrap-up is: a
+notification, a ticket update, a cleanup script. Absent means nothing is invoked
+and nothing is said.
 
 ### Hook forms
 
@@ -295,12 +307,12 @@ Every hook takes a skill or a command:
 
 Placeholders:
 
-| Hook       | Placeholders                                                                                       |
-| ---------- | -------------------------------------------------------------------------------------------------- |
-| `surface`  | `{path}` — the plan's absolute path; `{context}` — `pln` or `impl`; `{trigger}` — `flow` or `user` |
-| `worktree` | `{repo}` — repository root; `{name}` — kebab-case slug from the plan's title; `{plan}`             |
-| `session`  | `{path}` — the worktree's absolute path; plus `{repo}`, `{branch}`, `{plan}`                       |
-| `finish`   | `{plan}` — the plan's absolute path; `{repo}` — repository root; `{branch}` — the plan's branch    |
+| Hook       | Placeholders                                                                                                                  |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `surface`  | `{path}` — the plan's absolute path; `{context}` — `pln` or `impl`; `{trigger}` — `flow` or `user`                            |
+| `worktree` | `{repo}` — repository root; `{name}` — kebab-case slug from the plan's title; `{plan}`                                        |
+| `session`  | `{path}` — the worktree's absolute path; plus `{repo}`, `{branch}`, `{plan}`                                                  |
+| `finish`   | `{plan}` — the last plan's absolute path, empty with no plan; `{repo}` — repository root; `{branch}` — the checked-out branch |
 
 ## Report gate hook
 

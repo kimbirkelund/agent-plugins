@@ -24,6 +24,14 @@
       3. otherwise the single plan with Status PLANNING or IMPLEMENTING;
       4. otherwise nothing, with every candidate returned so the caller can ask.
 
+    BranchPlans lists every plan that belongs to the checked-out branch, whatever its
+    status: the plans whose own `Branch:` equals it, plus those with no `Branch:` of their
+    own whose `Stacks-on:` chain reaches one. It is unpruned, so a plan and the plans
+    stacked on it are all listed, ordered so a plan comes after the plan it stacks on and
+    otherwise by Name. Each entry has the shape of a Candidates entry. It is always
+    present, an empty array when there is none, and is the same whether or not -Plan is
+    passed; PlanPath and PlanMatch are not affected by it.
+
     Every candidate carries a Key: `A`, `B`, ... `Z`, `AA`, `AB`, ... assigned in listing
     order (status group `done`, `unknown`, `not-started`, `ongoing`, then `Updated`, then
     `Name`) to every plan whose Status is not DONE. DONE plans have a null Key. The key is
@@ -340,6 +348,53 @@ $planPath = $null;
 $match = 'none';
 $selected = @();
 
+# A plan stacked on the branch's owner, directly or through other stacked plans, counts as
+# on the branch even without a `Branch:` line of its own. Built whether or not -Plan is
+# passed, so BranchPlans is always present.
+$ignoreCase = [System.StringComparison]::OrdinalIgnoreCase;
+$byName = @{};
+foreach ($candidate in $candidates) { $byName[$candidate.Name.ToLowerInvariant()] = $candidate }
+
+$byBranch = @();
+if ($branch)
+{
+    foreach ($candidate in $candidates)
+    {
+        $current = $candidate;
+        $seen = @{};
+        while ($current -and -not $seen.ContainsKey($current.Name))
+        {
+            if ($current.Branch -eq $branch) { $byBranch += $candidate; break }
+
+            if ($current.Branch -or -not $current.StacksOn) { break }
+
+            $seen[$current.Name] = $true;
+            $current = $byName[$current.StacksOn.ToLowerInvariant()];
+        }
+    }
+}
+
+# The unpruned set, ordered: a plan comes after the plan it stacks on, otherwise by Name.
+# A stack cycle cannot be ordered, so its first plan by Name is released to keep going.
+$remaining = [System.Collections.Generic.List[object]]::new();
+foreach ($member in @($byBranch | Sort-Object Name)) { $remaining.Add($member) }
+$branchPlans = @();
+while ($remaining.Count -gt 0)
+{
+    $next = $null;
+    foreach ($member in $remaining)
+    {
+        $stackedOnRemaining = $member.StacksOn -and ($remaining | Where-Object {
+                $_.Name.Equals($member.StacksOn, $ignoreCase) -and $_.Name -ne $member.Name
+            });
+        if (-not $stackedOnRemaining) { $next = $member; break }
+    }
+    if (-not $next) { $next = $remaining[0] }
+
+    $branchPlans += $next;
+    [void]$remaining.Remove($next);
+}
+
 if (-not [string]::IsNullOrWhiteSpace($Plan))
 {
     $selector = $Plan.Trim();
@@ -378,36 +433,12 @@ if (-not [string]::IsNullOrWhiteSpace($Plan))
 }
 else
 {
-    # A plan stacked on the branch's owner, directly or through other stacked plans, counts
-    # as on the branch even without a `Branch:` line of its own. Of the matches, only the
-    # top of the stack is kept: any plan another match stacks on is dropped.
-    $ignoreCase = [System.StringComparison]::OrdinalIgnoreCase;
-    $byName = @{};
-    foreach ($candidate in $candidates) { $byName[$candidate.Name.ToLowerInvariant()] = $candidate }
-
-    $byBranch = @();
-    if ($branch)
-    {
-        foreach ($candidate in $candidates)
-        {
-            $current = $candidate;
-            $seen = @{};
-            while ($current -and -not $seen.ContainsKey($current.Name))
-            {
-                if ($current.Branch -eq $branch) { $byBranch += $candidate; break }
-
-                if ($current.Branch -or -not $current.StacksOn) { break }
-
-                $seen[$current.Name] = $true;
-                $current = $byName[$current.StacksOn.ToLowerInvariant()];
-            }
-        }
-
-        $byBranch = @($byBranch | Where-Object {
-                $name = $_.Name;
-                -not ($byBranch | Where-Object { $_.StacksOn -and $_.StacksOn.Equals($name, $ignoreCase) });
-            });
-    }
+    # Of the matches, only the top of the stack is kept: any plan another match stacks on
+    # is dropped.
+    $byBranch = @($byBranch | Where-Object {
+            $name = $_.Name;
+            -not ($byBranch | Where-Object { $_.StacksOn -and $_.StacksOn.Equals($name, $ignoreCase) });
+        });
     $active = @($candidates | Where-Object { $_.Status -in @('PLANNING', 'IMPLEMENTING') });
 
     if ($byBranch.Count -eq 1)
@@ -455,6 +486,7 @@ if ($Title)
     PlanMatch       = $match
     NewPlanPath     = $newPlanPath
     Matches         = [array]$selected
+    BranchPlans     = [array]$branchPlans
     Candidates      = $candidates
     Surface         = (Get-Hook $config 'surface')
     Worktree        = (Get-Hook $config 'worktree')

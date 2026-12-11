@@ -1,25 +1,29 @@
 ---
 name: fnsh
 description:
-  Stay with a finished plan's GitHub PR or GitLab MR until it is merged. Watches
-  the request continuously, fixes pipeline failures and required review comments
-  caused by the branch with pushed `fixup!` commits, reports everything else,
-  rebases on a conflict with the default branch or when the request is behind
-  it, and after the merge pulls the target, removes the plan's worktree, deletes
-  the local branch and invokes the finish hook. Use when the user types /fnsh.
+  Stay with the checked-out branch's GitHub PR or GitLab MR until it is merged,
+  judged against every plan of the branch, which must all be finished, or on its
+  request alone when the branch has no plan. Watches the request continuously,
+  fixes pipeline failures and required review comments caused by the branch with
+  pushed `fixup!` commits, reports everything else, rebases on a conflict with
+  the default branch or when the request is behind it, and after the merge pulls
+  the target, removes the branch's worktree, deletes the local branch and
+  invokes the finish hook. Use when the user types /fnsh.
 argument-hint:
-  "[plan key, name or title fragment, or omit for this branch's plan]"
+  "[plan key, name or title fragment to use only that plan, or omit for every
+  plan of this branch]"
 disable-model-invocation: true
 ---
 
 # Finish
 
-Shepherd the request — the branch's GitHub pull request or GitLab merge request
-— of a plan that `/impl` has finished, until it is merged. One script watches
-the request and exits with its events; you act on each one in order.
+Shepherd the request — the checked-out branch's GitHub pull request or GitLab
+merge request — until it is merged. Every plan of the branch must be finished by
+`/impl`; a branch with no plan is shepherded on its request alone. One script
+watches the request and exits with its events; you act on each one in order.
 
 ```
-find the plan ─> refuse unless DONE and on its Branch: ─> background Watch-PlanRequest ─> per event, in order:
+find the plans (or none) ─> refuse unless every plan DONE and a selected plan is in BranchPlans ─> background Watch-PlanRequest ─> per event, in order:
                                                                                          ├─ pipeline-failed ─> fixer classifies ─> caused by branch: fix, verify, fixup!, push
                                                                                          ├─ comments ───────> fixer judges each ─> required: fix, verify, fixup!, push
                                                                                          ├─ conflict ───────> default target: fetch, rebase, fixer resolves, verify, user force-pushes
@@ -31,7 +35,7 @@ user posts a prompt ─> TaskStop the watch ─> answer ─> name unfinished eve
 
 ## You are the team lead
 
-You hold the plan and the policy, staff each event, judge what comes back, run
+You hold the plans and the policy, staff each event, judge what comes back, run
 git and talk to the user. **You read no source files, and run no builds, tests
 or linters.** Failure logs, diffs and test output belong to the team, never to
 this session.
@@ -46,18 +50,21 @@ re-addressed by name after that:
 - **fixer-mte**, on `opus`. It classifies pipeline failures, judges review
   comments, makes fixes and resolves conflicts. Classifying a failure and
   judging a comment are root-cause work.
-- **verifier-mte**, on a cheap model. It runs the plan's `Verify:` line in the
-  foreground, never with `run_in_background`, and returns pass or fail with the
-  shortest line that identifies a failure, quoted exactly. It never fixes
-  anything.
+- **verifier-mte**, on a cheap model. It runs the checks to verify with (see
+  _Checks to verify with_) in the foreground, never with `run_in_background`,
+  and returns pass or fail with the shortest line that identifies a failure,
+  quoted exactly. It never fixes anything.
 
-Every member prompt stands alone: the repository root, the plan's absolute path,
-what the event is (quoted from the event JSON), what to return, that it must not
-commit, stage or push, that it must not write to the forge or to the plan, and
-how to reach you — report by `SendMessage` to your name — with its output
-contract, which starts with a `REPORT-FORMAT:` line. Each member's initial
-prompt carries, near its start and before the output contract, verbatim, this
-sentence:
+Every member prompt stands alone: the repository root, the absolute path of
+every plan in use in the order of _Plans in use_ with the rule that the later
+plan wins where they contradict, or the statement that there is no plan together
+with the yardstick that replaces it (the request's title and description and the
+intent of the branch's commits), what the event is (quoted from the event JSON),
+what to return, that it must not commit, stage or push, that it must not write
+to the forge or to any plan, and how to reach you — report by `SendMessage` to
+your name — with its output contract, which starts with a `REPORT-FORMAT:` line.
+Each member's initial prompt carries, near its start and before the output
+contract, verbatim, this sentence:
 
 > Time matters here: do not spend time that can be avoided, and the earlier a
 > correct result is obtained, the better.
@@ -67,25 +74,47 @@ paths.
 
 ## Procedure
 
-### 1. Find the plan
+### 1. Find the plans
 
 Run `pwsh -File "${CLAUDE_PLUGIN_ROOT}/scripts/Get-PlanContext.ps1"`. When the
-user passed an argument, add `-Plan <argument>`. Act on `PlanMatch`:
+user passed an argument, add `-Plan <argument>`. The branch is the checked-out
+branch, `git branch --show-current`; use it for every script and hook below.
 
-- **`branch`** or **`selected`** — proceed with `PlanPath`.
-- **`ambiguous`** — list the candidates (`Matches` when an argument was passed,
-  otherwise `Candidates`) with their titles, statuses and branches, and stop.
-- **anything else** — say there is no plan for this branch, and stop.
+**Plans in use.** Choose them:
 
-Read the plan in full. Its `## Goal`, `## Decisions` and `## Divergences` are
-what every fix, verdict and conflict resolution is judged against. Then refuse,
-and stop, when:
+- **No argument** — every plan in `BranchPlans`, in its order. Ignore
+  `PlanMatch`: two plans on one branch are not ambiguous here, both count.
+- **An argument, `PlanMatch` `selected`** — only the plan at `PlanPath`. The
+  user named it, so it is the only yardstick.
+- **An argument, `PlanMatch` `ambiguous`** — list `Matches` with their titles,
+  statuses and branches, and stop.
+- **An argument, `PlanMatch` `no-match`** — say that nothing matched the
+  argument, then use every plan in `BranchPlans` as with no argument.
 
-- `Status:` is not `DONE`. On `PLANNING` or `IMPLEMENTING` point the user to
-  `/impl`.
-- `git branch --show-current` is not the plan's `Branch:`. Name both branches.
+When there are none, say once that the branch has no plan, and continue as
+_Without a plan_ below says. Otherwise read each plan in full. Their `## Goal`,
+`## Decisions` and `## Divergences` are what every fix, verdict and conflict
+resolution is judged against. The yardstick is the union of the plans; where two
+contradict each other, the later one in `BranchPlans` order wins, since a
+stacked or later plan amends the earlier work. Then refuse, and stop, when:
 
-Say once which plan you are running, by title and path, and the branch.
+- a plan's `Status:` is not `DONE`. Name that plan, and on `PLANNING` or
+  `IMPLEMENTING` point the user to `/impl`.
+- the plan chosen by an argument is not in `BranchPlans`, compared by path. Name
+  the plan and the checked-out branch.
+
+Say once which plans you are running, each by title and path, and the branch.
+
+**Checks to verify with.** Every distinct `Verify:` line of the plans in use;
+`none` contributes nothing. With no plan, the checks the repository documents
+(its `CLAUDE.md`, README or CI configuration). When none are found the verifier
+says so, and the request's pipeline is the only proof.
+
+**Without a plan.** The yardstick is the request's title and description and the
+intent of the branch's commits, in place of `## Goal`, `## Decisions` and
+`## Divergences`. Conflict resolution keeps the behaviour of both sides as far
+as the code shows it, and aborts the rebase when it cannot tell. Member prompts
+carry no plan path and say there is no plan. The finish hook gets no plan.
 
 ### 2. Start the watch
 
@@ -93,7 +122,7 @@ Start the watch with the `Bash` tool, with `run_in_background: true` and
 `command`:
 
 ```pwsh
-pwsh -File "${CLAUDE_PLUGIN_ROOT}/scripts/Watch-PlanRequest.ps1" -Branch <the plan's Branch:> -UntilEvent
+pwsh -File "${CLAUDE_PLUGIN_ROOT}/scripts/Watch-PlanRequest.ps1" -Branch <the branch> -UntilEvent
 ```
 
 - `description`: `request events for <branch>`
@@ -173,8 +202,8 @@ the jobs' logs and classifies each failure as one of:
   failure without the evidence the flaky class needs.
 
 Unrelated: report the evidence the fixer gives, and fix nothing. Caused by the
-branch: the fixer fixes, the verifier runs `Verify:`, you commit a `fixup!` and
-push (see _Committing and pushing_).
+branch: the fixer fixes, the verifier runs the checks to verify with, you commit
+a `fixup!` and push (see _Committing and pushing_).
 
 **Flaky.** Without the evidence the failure is plain unrelated. The suggestion
 in a flaky report is concrete, for example the job's history on the target
@@ -202,17 +231,19 @@ re-run is the usual next move.
 #### `comments`
 
 Send the fixer every comment in `Comments`. It judges each one against the code
-and the plan, and returns one verdict per comment with a one-line reason:
+and the yardstick, and returns one verdict per comment with a one-line reason:
 
-- **`required`** — correct, and needed for what `## Goal` and `## Decisions`
-  intend.
-- **`correct-outside-plan`** — correct, but not needed for the plan.
+- **`required`** — correct, and needed for what the plans' `## Goal` and
+  `## Decisions` intend, or, with no plan, for what the request intends.
+- **`correct-outside-plan`** — correct, but not needed for the plans, or for the
+  request when there is no plan.
 - **`unclear`** — cannot be judged as written.
 - **`wrong`** — incorrect.
 
-Only `required` comments are fixed: the fixer fixes, the verifier runs
-`Verify:`, you commit a `fixup!` and push. The others are not fixed. The user
-gets every verdict with its reason. Each comment is one item in the run summary.
+Only `required` comments are fixed: the fixer fixes, the verifier runs the
+checks to verify with, you commit a `fixup!` and push. The others are not fixed.
+The user gets every verdict with its reason. Each comment is one item in the run
+summary.
 
 #### `conflict`
 
@@ -260,16 +291,18 @@ Used by `conflict` and `behind`, with `<default>` being `Request.Target`:
    step 6.
 3. Send the fixer the conflicted paths (`git diff --name-only --diff-filter=U`).
    It resolves each file and says, for each, whether the resolution keeps every
-   plan decision and all behaviour the plan specifies.
-4. If any does not: `git rebase --abort`, and report which decision or behaviour
-   is at stake.
+   decision and all behaviour the plans in use specify, with the later plan
+   winning where they contradict. With no plan it keeps the behaviour of both
+   sides as far as the code shows it.
+4. If any does not, or with no plan the fixer cannot tell: `git rebase --abort`,
+   and report which decision or behaviour is at stake.
 5. Otherwise stage exactly the paths the fixer reported and run
    `GIT_EDITOR=true git rebase --continue`. A later commit that conflicts goes
    back to step 3.
-6. The verifier runs `Verify:`. When it fails, the fixer fixes under the
-   two-round bound, and each fix that passes is committed as a `fixup!` (see
-   _Committing and pushing_). When it still fails after the second round, the
-   fixer reverts its uncommitted changes, you run
+6. The verifier runs the checks to verify with. When it fails, the fixer fixes
+   under the two-round bound, and each fix that passes is committed as a
+   `fixup!` (see _Committing and pushing_). When it still fails after the second
+   round, the fixer reverts its uncommitted changes, you run
    `git reset --keep <pre-rebase sha>`, and you report that the rebase was
    undone, with the verifier's line.
 7. Otherwise report that the branch is rebased and must be force-pushed by the
@@ -307,11 +340,12 @@ and not yet handled is not handled either; each gets a summary item marked
    present, which carries git's error for a failed removal or a refused branch
    deletion.
 3. Invoke the `Finish` hook from step 1's `Get-PlanContext.ps1` output:
-   - **`Finish.Skill`** — invoke that skill with the plan's absolute path as its
-     argument.
-   - **`Finish.Command`** — run it with `{plan}` replaced by the plan's absolute
-     path, `{repo}` by `RepoRoot` from `Remove-PlanWorktree.ps1`, and `{branch}`
-     by the plan's branch.
+   - **`Finish.Skill`** — invoke that skill with the absolute path of the last
+     plan in use as its argument, or with no argument when there is no plan.
+   - **`Finish.Command`** — run it with `{plan}` replaced by the absolute path
+     of the last plan in use, or by the empty string when there is no plan,
+     `{repo}` by `RepoRoot` from `Remove-PlanWorktree.ps1`, and `{branch}` by
+     the checked-out branch.
    - **absent** — invoke nothing, and say nothing about it.
 4. End. The run has ended, so this turn prints the final run summary as _End
    every turn of an active run with the run summary_ says.
@@ -397,11 +431,11 @@ You do every commit, rebase and push; members never do.
 - **Lead doctrine.** You read no source and run no builds, tests or linters. The
   fixer and the verifier do that work, per `delegation.md`.
 - **Two fix rounds per pipeline failure or comment.** A round is one send-back
-  to the fixer that comes back still failing `Verify:`. After the second failed
-  round, report the item as failed with the verifier's line and leave it alone:
-  nothing for it is committed or pushed, the fixer reverts its uncommitted
-  changes for it so the tree is clean for the next event, and the watch keeps
-  running.
+  to the fixer that comes back still failing the checks to verify with. After
+  the second failed round, report the item as failed with the verifier's line
+  and leave it alone: nothing for it is committed or pushed, the fixer reverts
+  its uncommitted changes for it so the tree is clean for the next event, and
+  the watch keeps running.
 - **`fixup!` targeting.** Every fix is a `fixup!` on the commit that introduced
   the code, or, when no branch commit did, on the branch commit that made the
   fix necessary.
@@ -413,8 +447,8 @@ You do every commit, rebase and push; members never do.
 - **No force push.** Never `--force`, `--force-with-lease`, `-f` or a `+`
   refspec. After a rebase for `conflict` or `behind` the user pushes, and fixes
   made before that stay local.
-- **No plan writes.** The plan is `DONE` and stays as it is. Nothing is written
-  to it and `Save-Plan.ps1` is never run.
+- **No plan writes.** Every plan in use is `DONE` and stays as it is. Nothing is
+  written to any of them and `Save-Plan.ps1` is never run.
 - **No squash.** `fixup!` commits stay as separate commits on the branch.
 - **`/fnsh` does not create the request.**
 - **Worktree removal is never forced**, and the local branch is deleted only
