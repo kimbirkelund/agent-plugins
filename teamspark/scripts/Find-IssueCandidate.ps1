@@ -39,7 +39,7 @@ param(
 
 $ErrorActionPreference = 'Stop';
 
-$resolveIssueUrl = Join-Path $PSScriptRoot 'Resolve-IssueUrl.ps1';
+$findIssueReference = Join-Path $PSScriptRoot 'Find-IssueReference.ps1';
 
 function Get-UtcNow
 {
@@ -206,53 +206,22 @@ try
 
     if ($prompt)
     {
-        # URLs: issues through the resolver, merge requests by the same rules.
-        $mrPattern = '^https://gitlab\.com/(?<path>tmsdk(?:/(?!-(?:/|$))[^/?#]+)+)/-/merge_requests/(?<iid>[0-9]+)\b';
-        foreach ($urlMatch in [regex]::Matches($prompt, '(?i)https://gitlab\.com/[^\s<>"''`()\[\]]+'))
+        $found = & $findIssueReference -Text $prompt -ProjectPath $project -AllowBareRef;
+        foreach ($url in $found.Issues)
         {
-            $token = $urlMatch.Value.TrimEnd('.', ',', ';', ':', '!', '?');
-            $issue = & $resolveIssueUrl -Url $token;
-            if ($issue)
-            {
-                Add-Candidate $candidates 'issue' $issue.Url 'the prompt';
-                continue;
-            }
-            $mr = [regex]::Match($token, $mrPattern, [Text.RegularExpressions.RegexOptions]::IgnoreCase);
-            $mrIid = 0;
-            if ($mr.Success -and [int]::TryParse($mr.Groups['iid'].Value, [ref]$mrIid))
-            {
-                Add-Candidate $candidates 'mr' "https://gitlab.com/$($mr.Groups['path'].Value.ToLowerInvariant())/-/merge_requests/$mrIid" 'the prompt';
-            }
+            Add-Candidate $candidates 'issue' $url 'the prompt';
         }
-
-        # Short references, only at text start or after whitespace or an opening bracket.
-        $shortPattern = '(?<=^|[\s(\[{])(?<path>(?i:tmsdk)(?:/[^/\s#!()\[\]{}]+)+)?(?<kind>[#!])(?<iid>[0-9]+)(?!\w)';
-        foreach ($ref in [regex]::Matches($prompt, $shortPattern))
+        foreach ($url in $found.MergeRequests)
         {
-            $path = if ($ref.Groups['path'].Success) { $ref.Groups['path'].Value.ToLowerInvariant() } else { $project };
-            if (-not $path)
-            {
-                continue;
-            }
-            $iid = 0;
-            if (-not [int]::TryParse($ref.Groups['iid'].Value, [ref]$iid))
-            {
-                continue;
-            }
-            if ($ref.Groups['kind'].Value -eq '#')
-            {
-                Add-Candidate $candidates 'issue' "https://gitlab.com/$path/-/issues/$iid" 'the prompt';
-            }
-            else
-            {
-                Add-Candidate $candidates 'mr' "https://gitlab.com/$path/-/merge_requests/$iid" 'the prompt';
-            }
+            Add-Candidate $candidates 'mr' $url 'the prompt';
         }
     }
 
+    $branch = Invoke-Git $cwd @('branch', '--show-current');
+    $store['branch'] = [string] $branch;
+    $store['project'] = [string] $project;
     if ($project)
     {
-        $branch = Invoke-Git $cwd @('branch', '--show-current');
         $branchMatch = [regex]::Match([string] $branch, '^([0-9]+)-');
         $branchIid = 0;
         if ($branchMatch.Success -and [int]::TryParse($branchMatch.Groups[1].Value, [ref]$branchIid))

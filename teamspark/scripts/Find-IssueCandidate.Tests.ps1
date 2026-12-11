@@ -133,6 +133,19 @@ Describe 'Find-IssueCandidate' {
         }
     }
 
+    Context 'branch and project in the store' {
+        It 'writes branch and project on every run' {
+            $repo = New-Repo -Name 'bp' -Branch 'feature-x' -Remote 'git@gitlab.com:tmsdk/Example/App.git';
+            Invoke-Hook -EventName SessionStart -Cwd $repo | Out-Null;
+            $store = Get-Store;
+            $store['branch'] | Should -Be 'feature-x';
+            $store['project'] | Should -Be 'tmsdk/example/app';
+            & git -C $repo switch -q -c other 2>&1 | Out-Null;
+            Invoke-Hook -Prompt 'hi' -Cwd $repo | Out-Null;
+            (Get-Store)['branch'] | Should -Be 'other';
+        }
+    }
+
     Context 'branch candidate' {
         It 'uses a numbered branch with an SSH tmsdk remote' {
             $repo = New-Repo -Name 'ssh' -Branch '123-fix' -Remote 'git@gitlab.com:tmsdk/example/app.git';
