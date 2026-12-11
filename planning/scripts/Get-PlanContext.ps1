@@ -217,11 +217,31 @@ function Get-PlanHeader([string]$PlanPath)
 {
     # Header fields sit in the first few lines; a plan is a page and this runs on every
     # candidate, so read the top rather than the whole file.
-    $lines = Get-Content -LiteralPath $PlanPath -TotalCount 20;
+    # 40 lines rather than a handful: several `Issue:` items can each wrap onto a second line.
+    $lines = @(Get-Content -LiteralPath $PlanPath -TotalCount 40);
     $title = $null; $status = $null; $branch = $null; $updated = $null; $stacksOn = $null;
+    $issues = @();
 
-    foreach ($line in $lines)
+    for ($i = 0; $i -lt $lines.Count; $i++)
     {
+        $line = $lines[$i];
+        # The header ends at the first `## ` section; a body line that looks like an item is
+        # not one.
+        if ($line -match '^##\s') { break }
+        # Every `Issue:` item counts, in list or bare form. The URL is on the same line, or
+        # alone on the next line when the formatter wrapped a long one.
+        if ($line -match '^(?:[-*+]\s+)?Issue:\s*(\S*)\s*$')
+        {
+            $url = $Matches[1];
+            if (-not $url -and ($i + 1) -lt $lines.Count -and $lines[$i + 1] -match '^\s+(\S+)\s*$')
+            {
+                $url = $Matches[1];
+                $i++;
+            }
+            if ($url) { $issues += $url }
+            continue;
+        }
+
         if (-not $title -and $line -match '^#\s*Plan:\s*(.+?)\s*$') { $title = $Matches[1]; continue }
         if (-not $status -and $line -match '^(?:[-*+]\s+)?Status:\s*(\S+)') { $status = $Matches[1]; continue }
         if (-not $branch -and $line -match '^(?:[-*+]\s+)?Branch:\s*(\S+)') { $branch = $Matches[1]; continue }
@@ -237,6 +257,7 @@ function Get-PlanHeader([string]$PlanPath)
         Branch   = $branch
         StacksOn = $stacksOn
         Updated  = $updated
+        Issues   = [string[]]$issues
         Key      = $null
     }
 }

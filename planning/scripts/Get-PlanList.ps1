@@ -188,6 +188,7 @@ foreach ($candidate in @($context.Candidates))
         Group         = $group
         Branch        = $candidate.Branch
         Updated       = $candidate.Updated
+        Issues        = @($candidate.Issues)
         IsCurrent     = ($context.PlanPath -and $candidate.Path -eq $context.PlanPath)
         Goal          = $detail.Goal
         Steps         = $detail.Steps
