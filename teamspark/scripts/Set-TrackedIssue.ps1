@@ -115,6 +115,7 @@ if ($PSBoundParameters.ContainsKey('PromptsAgo') -and $From -eq 'SessionStart')
 
 # Resolve the URLs before anything else, so a bad one fails without touching glab or disk.
 $resolveScript = Join-Path $PSScriptRoot 'Resolve-IssueUrl.ps1';
+$testSparkLabel = Join-Path $PSScriptRoot 'Test-SparkLabel.ps1';
 function Resolve-Issue
 {
     param([string]$Url)
@@ -156,19 +157,14 @@ foreach ($issue in $issues)
 {
     try
     {
-        $json = & glab api "projects/$($issue.ApiProject)/issues/$($issue.Iid)" 2>$null;
-        if ($LASTEXITCODE -ne 0)
-        {
-            throw "glab exited with $LASTEXITCODE";
-        }
-        $labels = @((($json -join "`n") | ConvertFrom-Json).labels);
+        $hasLabel = & $testSparkLabel -Url $issue.Url;
     }
     catch
     {
         $problems += "$($issue.Url) (could not read the issue: $($_.Exception.Message))";
         continue;
     }
-    if (@($labels | Where-Object { "$_" -ieq 'SPARK' }).Count -eq 0)
+    if (-not $hasLabel)
     {
         $problems += "$($issue.Url) (no SPARK label)";
     }
