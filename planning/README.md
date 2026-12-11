@@ -50,6 +50,13 @@ refuses a branch another plan owns, except that a plan with `Stacks-on:` naming
 a `DONE` plan continues that plan's branch. The skills call them rather than
 deriving paths, and every script has Pester tests beside it.
 
+A plan can also carry `Issue:`, the full URL of the tracker issue it belongs to.
+It is optional, and `/pln` writes it only when the user names the issue for this
+work, as a URL or a short reference that `scripts/Resolve-PlanIssue.ps1` turns
+into one. A plan may carry several, one per URL, and `/pln` keeps them on every
+revision. `scripts/Get-PlanList.ps1` reports them as `Issues`, which
+`/list-plns` shows.
+
 A plan can also carry `Starts-from:`, a branch name `/pln` writes only when the
 user asks to base the work on that branch, never together with `Stacks-on:`. On
 every start `/impl` runs `scripts/Set-PlanStartPoint.ps1` after the branch

@@ -268,7 +268,8 @@ applied per _Changes after filing_.
 
 Running `/impl` from an issue is not a thing this skill does. If the user wants
 to start the work now, that is `/pln` and a plan, and saying so costs them one
-keystroke.
+keystroke. A later `/pln` for the same work, given the issue's URL, records it
+in the plan as `Issue:`.
 
 ## Reporting back
 

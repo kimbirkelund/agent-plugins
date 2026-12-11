@@ -104,6 +104,9 @@ Rules for that:
 - **Mark the current plan** — the one whose `Path` is `CurrentPlan`, flagged as
   `IsCurrent`. That is the plan `/pln` and `/impl` act on with no argument,
   which is worth knowing before running either.
+- **Show the issue URLs when the plan has any.** `Issues` is an array of full
+  URLs, empty for most plans; append them to the plan's line, and print nothing
+  for a plan with none.
 - **The goal is one line, trimmed to what fits.** It is there so the name means
   something; it is not a summary of the plan.
 - **Drop a group with nothing in it** rather than printing an empty heading.

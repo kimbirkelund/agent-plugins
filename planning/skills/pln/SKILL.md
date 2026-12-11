@@ -374,6 +374,19 @@ the plan's topic, and never write it together with `Stacks-on:`. `/impl` puts
 the plan's branch on that branch before it records `Base:`. Preserve it on every
 later revision, as you do `Branch:` and `Base:`.
 
+A fifth line, `Issue:`, records the tracker issue the plan belongs to. It is
+optional: leave it out unless the user names the issue for this work, either as
+a URL or as a short reference (`#42`, `42`) in the request or the conversation,
+or because `/ipln` filed that issue in this same session for the same work.
+Never infer it from topic overlap and never search the tracker for it. Its value
+is one full issue URL. Write a URL the user gives exactly as given. Turn a short
+reference into a URL with
+`pwsh -File "${CLAUDE_PLUGIN_ROOT}/scripts/Resolve-PlanIssue.ps1" -Reference <ref>`,
+which prints `{ "Url": ... }`; when it throws, for whatever reason, ask the user
+for the full URL instead of guessing. A plan that closes several issues carries
+one `Issue:` item per URL. Preserve every one on every later revision, as you do
+`Branch:` and `Base:`; `/impl` and `/oimpl` never write or drop it.
+
 ## The `## How to execute plan` section
 
 This section is the contract with `/impl`, which refuses to start without it. It
