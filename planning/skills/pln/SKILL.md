@@ -137,7 +137,11 @@ editor, a pane, whatever they use. `Get-PlanContext.ps1` returns it as
 - **`Surface.Skill`** — invoke that skill with the plan's absolute path as its
   argument.
 - **`Surface.Command`** — run it, with `{path}` replaced by the plan's absolute
-  path.
+  path, `{context}` by `pln`, and `{trigger}` by `flow` when this call created
+  the plan or `user` when the user asked to see it. A command that uses neither
+  `{context}` nor `{trigger}` works as before; replace whatever placeholders it
+  contains. The hook may behave differently depending on which skill shows the
+  plan and on whether the user asked.
 - **absent** — surface nothing, and say nothing about it. Not configured is a
   preference, not a problem to report.
 
