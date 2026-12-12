@@ -6,11 +6,15 @@
 .DESCRIPTION
     Polls the forge every -IntervalSeconds for the request whose source branch is -Branch
     and prints every event that applies, each as one compressed JSON object on its own
-    line, flushed as soon as it is written. Events, in the order a poll prints them:
+    line, flushed as soon as it is written. Events, in the order a poll prints them
+    (the three terminal events are never combined with another):
 
       no-request       no request exists for the branch                 (ends the watch)
       merged           the request was merged                           (ends the watch)
       closed           the request was closed without merging           (ends the watch)
+      draft            the GitLab merge request is a draft; once per draft spell, and
+                       again after it was ready and became a draft once more. Never
+                       emitted on GitHub. Comes before every other event of its poll
       conflict         the request conflicts with its target; once per head sha, and
                        again after the request is retargeted
       behind           the request is not conflicted but its head is behind its target
@@ -23,8 +27,8 @@
     exits after printing it. A poll where nothing applies prints nothing; with -Once it
     prints an event `none` instead.
 
-    Each event carries: Event, Request (Number, Url, State, Target, TargetIsDefault,
-    HeadSha), Pipeline (State: none, running, passed or failed; Id; FailedJobs with Name,
+    Each event carries: Event, Request (Number, Url, State, Draft, Target,
+    TargetIsDefault, HeadSha), Pipeline (State: none, running, passed or failed; Id; FailedJobs with Name,
     Id and Url), Conflicted, Behind, and Comments. Comments is filled only on the `comments` event
     and holds only the comments not emitted before (Id, Author, Body, Path, Line,
     Resolved, Url); every other event carries an empty Comments list.
@@ -213,7 +217,7 @@ function New-Comment($Id, $Author, $Body, $Path, $Line, $Resolved, $Url)
 
 function Get-GitHubSnapshot
 {
-    $fields = 'number,url,state,baseRefName,headRefOid,mergeable,mergeStateStatus,statusCheckRollup,comments,reviews';
+    $fields = 'number,url,state,isDraft,baseRefName,headRefOid,mergeable,mergeStateStatus,statusCheckRollup,comments,reviews';
     $view = Invoke-Cli @('pr', 'view', $Branch, '--json', $fields);
     if ($view.ExitCode -ne 0)
     {
@@ -300,6 +304,7 @@ function Get-GitHubSnapshot
             Number          = $pr.number
             Url             = $pr.url
             State           = $state
+            Draft           = [bool](Get-Prop $pr 'isDraft')
             Target          = $pr.baseRefName
             TargetIsDefault = ($pr.baseRefName -eq $default)
             HeadSha         = $pr.headRefOid
@@ -380,6 +385,7 @@ function Get-GitLabSnapshot
             Number          = $mr.iid
             Url             = $mr.web_url
             State           = $state
+            Draft           = [bool](Get-Prop $mr 'draft')
             Target          = $mr.target_branch
             TargetIsDefault = ($mr.target_branch -eq $default)
             HeadSha         = $mr.sha
@@ -397,7 +403,7 @@ function Get-GitLabSnapshot
 
 function Read-State
 {
-    $state = [pscustomobject]@{ Conflicts = @(); Behinds = @(); Pipelines = @(); Comments = @(); Target = $null };
+    $state = [pscustomobject]@{ Conflicts = @(); Behinds = @(); Pipelines = @(); Comments = @(); Target = $null; Drafted = $false };
     if (Test-Path -LiteralPath $StatePath -PathType Leaf)
     {
         $saved = Get-Content -Raw -LiteralPath $StatePath | ConvertFrom-Json;
@@ -406,6 +412,7 @@ function Read-State
             $state.$name = @(Get-Prop $saved $name | Where-Object { $null -ne $_ } | ForEach-Object { "$_" });
         }
         $state.Target = Get-Prop $saved 'Target';
+        $state.Drafted = [bool](Get-Prop $saved 'Drafted');
     }
 
     return $state;
@@ -461,6 +468,21 @@ function Invoke-Poll
     if ($state.Target -cne $target)
     {
         $state.Target = $target;
+        Save-State $state;
+    }
+
+    # Only GitLab reports a draft: GitHub runs its checks on a draft pull request. The record
+    # clears once the request is ready, so a request put back to draft is reported again.
+    if ($tracker -eq 'gitlab' -and $snapshot.Request.Draft -and -not $state.Drafted)
+    {
+        Write-Event 'draft' $snapshot;
+        $state.Drafted = $true;
+        Save-State $state;
+        $printed = $true;
+    }
+    elseif (-not $snapshot.Request.Draft -and $state.Drafted)
+    {
+        $state.Drafted = $false;
         Save-State $state;
     }
 

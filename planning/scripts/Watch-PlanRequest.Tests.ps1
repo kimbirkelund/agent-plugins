@@ -138,13 +138,15 @@ BeforeAll {
             [object[]]$Comments = @(),
             [object[]]$Reviews = @(),
             [string]$Base = 'main',
-            [string]$MergeState = 'CLEAN'
+            [string]$MergeState = 'CLEAN',
+            [bool]$Draft = $false
         )
 
         return [ordered]@{
             number            = 7
             url               = 'https://github.com/group/widget/pull/7'
             state             = $State
+            isDraft           = $Draft
             baseRefName       = $Base
             headRefOid        = $Sha
             mergeable         = $Mergeable
@@ -169,7 +171,8 @@ BeforeAll {
             [bool]$Conflicts = $false,
             $Pipeline = $null,
             [string]$Target = 'main',
-            [string]$DetailedMergeStatus = 'mergeable'
+            [string]$DetailedMergeStatus = 'mergeable',
+            [bool]$Draft = $false
         )
 
         return [ordered]@{
@@ -177,6 +180,7 @@ BeforeAll {
             project_id            = 345
             web_url               = 'https://gitlab.com/group/widget/-/merge_requests/12'
             state                 = $State
+            draft                 = $Draft
             target_branch         = $Target
             source_branch         = 'feature/login'
             sha                   = $Sha
@@ -593,6 +597,65 @@ Describe 'Watch-PlanRequest' {
             $comments[0].Url | Should -Be 'https://gitlab.com/group/widget/-/merge_requests/12#note_1001';
             $comments[1].Id | Should -Be '1003';
             $comments[1].Resolved | Should -BeNullOrEmpty;
+        }
+    }
+
+    Context 'draft event' {
+
+        It 'prints draft once for a GitLab draft across two polls' {
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -Draft $true);
+
+            $first = Invoke-Watch $f;
+
+            Get-EventNames $first | Should -Be @('draft');
+            $first.Events[0].Request.Draft | Should -BeTrue;
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+        }
+
+        It 'prints draft again when a GitLab request is ready and then a draft again' {
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -Draft $true);
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('draft');
+
+            Set-GitLab $f (New-MergeRequest -Draft $false);
+            $ready = Invoke-Watch $f;
+            Get-EventNames $ready | Should -Be @('none');
+
+            Set-GitLab $f (New-MergeRequest -Draft $true);
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('draft');
+        }
+
+        It 'carries Draft false on a GitLab request that is ready' {
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -Conflicts $true);
+
+            (Invoke-Watch $f).Events[0].Request.Draft | Should -BeFalse;
+        }
+
+        It 'prints no draft for a GitHub draft and carries Draft true' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Draft $true -Mergeable CONFLICTING);
+
+            $result = Invoke-Watch $f;
+
+            Get-EventNames $result | Should -Be @('conflict');
+            $result.Events[0].Request.Draft | Should -BeTrue;
+        }
+
+        It 'prints draft before every other event of the poll' {
+            $f = New-Fixture -Forge gitlab;
+            $discussions = @(@{ id = 'd1'; notes = @(@{ id = 1; body = 'x'; system = $false; author = @{ username = 'a' } }) });
+            Set-GitLab $f (New-MergeRequest -Draft $true -Conflicts $true -Pipeline @{ id = 9; status = 'failed' }) -Discussions $discussions -Jobs @(@{ id = 3; name = 'j' });
+
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('draft', 'conflict', 'pipeline-failed', 'comments');
+        }
+
+        It 'prints only merged for a draft GitLab request that was merged' {
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -State merged -Draft $true);
+
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('merged');
         }
     }
 
