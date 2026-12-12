@@ -659,6 +659,129 @@ Describe 'Watch-PlanRequest' {
         }
     }
 
+    Context 'no-pipeline event' {
+
+        It 'prints nothing for a head without a pipeline inside the grace' {
+            foreach ($forge in 'github', 'gitlab')
+            {
+                $f = New-Fixture -Forge $forge;
+                if ($forge -eq 'github') { Set-GitHub $f (New-PullRequest) } else { Set-GitLab $f (New-MergeRequest) }
+
+                Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+                Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+            }
+        }
+
+        It 'prints no-pipeline once after the grace' {
+            foreach ($forge in 'github', 'gitlab')
+            {
+                $f = New-Fixture -Forge $forge;
+                if ($forge -eq 'github') { Set-GitHub $f (New-PullRequest) } else { Set-GitLab $f (New-MergeRequest) }
+
+                $result = Invoke-Watch $f -Extra @('-Once', '-PipelineGraceSeconds', '0');
+
+                Get-EventNames $result | Should -Be @('no-pipeline');
+                $result.Events[0].Pipeline.State | Should -Be 'none';
+                Get-EventNames (Invoke-Watch $f -Extra @('-Once', '-PipelineGraceSeconds', '0')) | Should -Be @('none');
+            }
+        }
+
+        It 'prints no-pipeline once the recorded wait is old enough' {
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -Sha 'bbb222');
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+
+            $state = Get-Content -Raw -LiteralPath $f.StatePath | ConvertFrom-Json;
+            $state.WaitingSince = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 121;
+            $state | ConvertTo-Json | Set-Content -LiteralPath $f.StatePath;
+
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('no-pipeline');
+        }
+
+        It 'prints one more no-pipeline for a new head sha' {
+            foreach ($forge in 'github', 'gitlab')
+            {
+                $f = New-Fixture -Forge $forge;
+                $grace = @('-Once', '-PipelineGraceSeconds', '0');
+                if ($forge -eq 'github') { Set-GitHub $f (New-PullRequest -Sha 'one') } else { Set-GitLab $f (New-MergeRequest -Sha 'one') }
+                Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('no-pipeline');
+
+                if ($forge -eq 'github') { Set-GitHub $f (New-PullRequest -Sha 'two') } else { Set-GitLab $f (New-MergeRequest -Sha 'two') }
+                Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('no-pipeline');
+                Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('none');
+            }
+        }
+
+        It 'prints no-pipeline for neither forge while the request is a draft' {
+            $grace = @('-Once', '-PipelineGraceSeconds', '0');
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Draft $true);
+            Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('none');
+
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -Draft $true);
+            Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('draft');
+            Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('none');
+        }
+
+        It 'starts the grace over for a head once the draft is ready' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Draft $true);
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+            Set-GitHub $f (New-PullRequest -Draft $false);
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+            (Get-Content -Raw -LiteralPath $f.StatePath | ConvertFrom-Json).WaitingSha | Should -Be 'aaa111';
+            Get-EventNames (Invoke-Watch $f -Extra @('-Once', '-PipelineGraceSeconds', '0')) | Should -Be @('no-pipeline');
+        }
+
+        It 'prints no-pipeline while the request is conflicting on neither forge' {
+            $grace = @('-Once', '-PipelineGraceSeconds', '0');
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Mergeable CONFLICTING);
+            Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('conflict');
+
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -Conflicts $true);
+            Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('conflict');
+        }
+
+        It 'treats a GitLab pipeline for another sha as none' {
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -Sha 'new' -Pipeline @{ id = 9; status = 'failed'; sha = 'old' });
+
+            $result = Invoke-Watch $f -Extra @('-Once', '-PipelineGraceSeconds', '0');
+
+            Get-EventNames $result | Should -Be @('no-pipeline');
+            $result.Events[0].Pipeline.State | Should -Be 'none';
+            $result.Events[0].Pipeline.Id | Should -BeNullOrEmpty;
+        }
+
+        It 'prints no-pipeline for a GitLab head pipeline that was canceled or skipped' {
+            foreach ($status in 'canceled', 'skipped')
+            {
+                $f = New-Fixture -Forge gitlab;
+                Set-GitLab $f (New-MergeRequest -Sha 'head' -Pipeline @{ id = 9; status = $status; sha = 'head' });
+
+                Get-EventNames (Invoke-Watch $f -Extra @('-Once', '-PipelineGraceSeconds', '0')) | Should -Be @('no-pipeline');
+            }
+        }
+
+        It 'keeps the pipeline of the head sha and prints no-pipeline for none' {
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -Sha 'new' -Pipeline @{ id = 9; status = 'running'; sha = 'new' });
+
+            Get-EventNames (Invoke-Watch $f -Extra @('-Once', '-PipelineGraceSeconds', '0')) | Should -Be @('none');
+        }
+
+        It 'prints no-pipeline after pipeline-failed and before comments' {
+            $f = New-Fixture -Forge gitlab;
+            $discussions = @(@{ id = 'd1'; notes = @(@{ id = 1; body = 'x'; system = $false; author = @{ username = 'a' } }) });
+            Set-GitLab $f (New-MergeRequest) -Discussions $discussions;
+
+            Get-EventNames (Invoke-Watch $f -Extra @('-Once', '-PipelineGraceSeconds', '0')) | Should -Be @('no-pipeline', 'comments');
+        }
+    }
+
     Context 'ordering and state' {
 
         It 'prints conflict, pipeline-failed and comments in that order in one poll' {

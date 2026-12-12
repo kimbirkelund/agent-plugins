@@ -21,17 +21,21 @@
                        (GitHub mergeStateStatus BEHIND, GitLab need_rebase); once per head
                        sha, and again after the request is retargeted
       pipeline-failed  the head sha's pipeline or checks failed; once per pipeline id
+      no-pipeline      the head sha has had no pipeline or checks for at least
+                       -PipelineGraceSeconds, counted from the first poll that saw it
+                       while the request was neither a draft nor conflicted; once per head
+                       sha. A GitLab pipeline for another sha counts as no pipeline
       comments         review comments or discussion notes not emitted before
 
     A terminal event (the first three) is the only event its poll prints, and the script
     exits after printing it. A poll where nothing applies prints nothing; with -Once it
     prints an event `none` instead.
 
-    Each event carries: Event, Request (Number, Url, State, Draft, Target,
-    TargetIsDefault, HeadSha), Pipeline (State: none, running, passed or failed; Id; FailedJobs with Name,
-    Id and Url), Conflicted, Behind, and Comments. Comments is filled only on the `comments` event
-    and holds only the comments not emitted before (Id, Author, Body, Path, Line,
-    Resolved, Url); every other event carries an empty Comments list.
+    Each event carries: Event, Request (Number, Url, State, Draft, Target, TargetIsDefault,
+    HeadSha), Pipeline (State: none, running, passed or failed; Id; FailedJobs with Name,
+    Id and Url), Conflicted, Behind, and Comments. Comments is filled only on the
+    `comments` event and holds only the comments not emitted before (Id, Author, Body,
+    Path, Line, Resolved, Url); every other event carries an empty Comments list.
 
     What was emitted is recorded in a state file, so a restarted watch does not repeat an
     event. An event is marked as emitted when it is printed. The state also records the
@@ -71,6 +75,10 @@
     Keep polling until a poll prints an event, then exit 0. Every event that poll applies
     is printed first. Cannot be combined with -Once.
 
+.PARAMETER PipelineGraceSeconds
+    Seconds a head sha may go without a pipeline before `no-pipeline` is printed. Defaults
+    to 120.
+
 .PARAMETER StatePath
     File recording what was already emitted. Defaults to fnsh-state.json in the work
     tree's git directory (`git rev-parse --git-dir`), so it disappears with the worktree.
@@ -98,7 +106,10 @@ param(
 
     [switch]$UntilEvent,
 
-    [string]$StatePath
+    [string]$StatePath,
+
+    [ValidateRange(0, 86400)]
+    [int]$PipelineGraceSeconds = 120
 )
 
 if ($Once -and $UntilEvent)
@@ -341,7 +352,11 @@ function Get-GitLabSnapshot
         default { 'open' }
     }
 
+    # head_pipeline can still be the previous commit's pipeline right after a push, so a
+    # pipeline for another sha is no pipeline of this head.
     $headPipeline = Get-Prop $mr 'head_pipeline';
+    $pipelineSha = Get-Prop $headPipeline 'sha';
+    if ($null -ne $pipelineSha -and "$pipelineSha" -cne "$($mr.sha)") { $headPipeline = $null }
     $pipelineState = if ($null -eq $headPipeline) { 'none' }
     else
     {
@@ -403,7 +418,7 @@ function Get-GitLabSnapshot
 
 function Read-State
 {
-    $state = [pscustomobject]@{ Conflicts = @(); Behinds = @(); Pipelines = @(); Comments = @(); Target = $null; Drafted = $false };
+    $state = [pscustomobject]@{ Conflicts = @(); Behinds = @(); Pipelines = @(); Comments = @(); Target = $null; Drafted = $false; NoPipelines = @(); WaitingSha = $null; WaitingSince = 0 };
     if (Test-Path -LiteralPath $StatePath -PathType Leaf)
     {
         $saved = Get-Content -Raw -LiteralPath $StatePath | ConvertFrom-Json;
@@ -413,6 +428,9 @@ function Read-State
         }
         $state.Target = Get-Prop $saved 'Target';
         $state.Drafted = [bool](Get-Prop $saved 'Drafted');
+        $state.NoPipelines = @(Get-Prop $saved 'NoPipelines' | Where-Object { $null -ne $_ } | ForEach-Object { "$_" });
+        $state.WaitingSha = Get-Prop $saved 'WaitingSha';
+        $state.WaitingSince = [long](Get-Prop $saved 'WaitingSince');
     }
 
     return $state;
@@ -510,6 +528,32 @@ function Invoke-Poll
         $state.Pipelines = @($state.Pipelines) + $pipelineId;
         Save-State $state;
         $printed = $true;
+    }
+
+    # The wait for a pipeline is timed per head sha and only counts while the request is
+    # ready and not conflicting; the time is kept as Unix seconds.
+    if ($snapshot.Pipeline.State -eq 'none' -and -not $snapshot.Request.Draft -and -not $snapshot.Conflicted)
+    {
+        $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds();
+        if ($state.WaitingSha -cne $headSha)
+        {
+            $state.WaitingSha = $headSha;
+            $state.WaitingSince = $now;
+            Save-State $state;
+        }
+        if ($now - $state.WaitingSince -ge $PipelineGraceSeconds -and $state.NoPipelines -notcontains $headSha)
+        {
+            Write-Event 'no-pipeline' $snapshot;
+            $state.NoPipelines = @($state.NoPipelines) + $headSha;
+            Save-State $state;
+            $printed = $true;
+        }
+    }
+    elseif ($null -ne $state.WaitingSha)
+    {
+        $state.WaitingSha = $null;
+        $state.WaitingSince = 0;
+        Save-State $state;
     }
 
     $newComments = @($snapshot.Comments | Where-Object { $state.Comments -notcontains $_.Id });
