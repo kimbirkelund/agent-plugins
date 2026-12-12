@@ -6,28 +6,36 @@
 .DESCRIPTION
     Polls the forge every -IntervalSeconds for the request whose source branch is -Branch
     and prints every event that applies, each as one compressed JSON object on its own
-    line, flushed as soon as it is written. Events, in the order a poll prints them:
+    line, flushed as soon as it is written. Events, in the order a poll prints them
+    (the three terminal events are never combined with another):
 
       no-request       no request exists for the branch                 (ends the watch)
       merged           the request was merged                           (ends the watch)
       closed           the request was closed without merging           (ends the watch)
+      draft            the GitLab merge request is a draft; once per draft spell, and
+                       again after it was ready and became a draft once more. Never
+                       emitted on GitHub. Comes before every other event of its poll
       conflict         the request conflicts with its target; once per head sha, and
                        again after the request is retargeted
       behind           the request is not conflicted but its head is behind its target
                        (GitHub mergeStateStatus BEHIND, GitLab need_rebase); once per head
                        sha, and again after the request is retargeted
       pipeline-failed  the head sha's pipeline or checks failed; once per pipeline id
+      no-pipeline      the head sha has had no pipeline or checks for at least
+                       -PipelineGraceSeconds, counted from the first poll that saw it
+                       while the request was neither a draft nor conflicted; once per head
+                       sha. A GitLab pipeline for another sha counts as no pipeline
       comments         review comments or discussion notes not emitted before
 
     A terminal event (the first three) is the only event its poll prints, and the script
     exits after printing it. A poll where nothing applies prints nothing; with -Once it
     prints an event `none` instead.
 
-    Each event carries: Event, Request (Number, Url, State, Target, TargetIsDefault,
+    Each event carries: Event, Request (Number, Url, State, Draft, Target, TargetIsDefault,
     HeadSha), Pipeline (State: none, running, passed or failed; Id; FailedJobs with Name,
-    Id and Url), Conflicted, Behind, and Comments. Comments is filled only on the `comments` event
-    and holds only the comments not emitted before (Id, Author, Body, Path, Line,
-    Resolved, Url); every other event carries an empty Comments list.
+    Id and Url), Conflicted, Behind, and Comments. Comments is filled only on the
+    `comments` event and holds only the comments not emitted before (Id, Author, Body,
+    Path, Line, Resolved, Url); every other event carries an empty Comments list.
 
     What was emitted is recorded in a state file, so a restarted watch does not repeat an
     event. An event is marked as emitted when it is printed. The state also records the
@@ -67,6 +75,10 @@
     Keep polling until a poll prints an event, then exit 0. Every event that poll applies
     is printed first. Cannot be combined with -Once.
 
+.PARAMETER PipelineGraceSeconds
+    Seconds a head sha may go without a pipeline before `no-pipeline` is printed. Defaults
+    to 120.
+
 .PARAMETER StatePath
     File recording what was already emitted. Defaults to fnsh-state.json in the work
     tree's git directory (`git rev-parse --git-dir`), so it disappears with the worktree.
@@ -94,7 +106,10 @@ param(
 
     [switch]$UntilEvent,
 
-    [string]$StatePath
+    [string]$StatePath,
+
+    [ValidateRange(0, 86400)]
+    [int]$PipelineGraceSeconds = 120
 )
 
 if ($Once -and $UntilEvent)
@@ -213,7 +228,7 @@ function New-Comment($Id, $Author, $Body, $Path, $Line, $Resolved, $Url)
 
 function Get-GitHubSnapshot
 {
-    $fields = 'number,url,state,baseRefName,headRefOid,mergeable,mergeStateStatus,statusCheckRollup,comments,reviews';
+    $fields = 'number,url,state,isDraft,baseRefName,headRefOid,mergeable,mergeStateStatus,statusCheckRollup,comments,reviews';
     $view = Invoke-Cli @('pr', 'view', $Branch, '--json', $fields);
     if ($view.ExitCode -ne 0)
     {
@@ -300,6 +315,7 @@ function Get-GitHubSnapshot
             Number          = $pr.number
             Url             = $pr.url
             State           = $state
+            Draft           = [bool](Get-Prop $pr 'isDraft')
             Target          = $pr.baseRefName
             TargetIsDefault = ($pr.baseRefName -eq $default)
             HeadSha         = $pr.headRefOid
@@ -336,7 +352,11 @@ function Get-GitLabSnapshot
         default { 'open' }
     }
 
+    # head_pipeline can still be the previous commit's pipeline right after a push, so a
+    # pipeline for another sha is no pipeline of this head.
     $headPipeline = Get-Prop $mr 'head_pipeline';
+    $pipelineSha = Get-Prop $headPipeline 'sha';
+    if ($null -ne $pipelineSha -and "$pipelineSha" -cne "$($mr.sha)") { $headPipeline = $null }
     $pipelineState = if ($null -eq $headPipeline) { 'none' }
     else
     {
@@ -380,6 +400,7 @@ function Get-GitLabSnapshot
             Number          = $mr.iid
             Url             = $mr.web_url
             State           = $state
+            Draft           = [bool](Get-Prop $mr 'draft')
             Target          = $mr.target_branch
             TargetIsDefault = ($mr.target_branch -eq $default)
             HeadSha         = $mr.sha
@@ -397,7 +418,7 @@ function Get-GitLabSnapshot
 
 function Read-State
 {
-    $state = [pscustomobject]@{ Conflicts = @(); Behinds = @(); Pipelines = @(); Comments = @(); Target = $null };
+    $state = [pscustomobject]@{ Conflicts = @(); Behinds = @(); Pipelines = @(); Comments = @(); Target = $null; Drafted = $false; NoPipelines = @(); WaitingSha = $null; WaitingSince = 0 };
     if (Test-Path -LiteralPath $StatePath -PathType Leaf)
     {
         $saved = Get-Content -Raw -LiteralPath $StatePath | ConvertFrom-Json;
@@ -406,6 +427,10 @@ function Read-State
             $state.$name = @(Get-Prop $saved $name | Where-Object { $null -ne $_ } | ForEach-Object { "$_" });
         }
         $state.Target = Get-Prop $saved 'Target';
+        $state.Drafted = [bool](Get-Prop $saved 'Drafted');
+        $state.NoPipelines = @(Get-Prop $saved 'NoPipelines' | Where-Object { $null -ne $_ } | ForEach-Object { "$_" });
+        $state.WaitingSha = Get-Prop $saved 'WaitingSha';
+        $state.WaitingSince = [long](Get-Prop $saved 'WaitingSince');
     }
 
     return $state;
@@ -464,6 +489,21 @@ function Invoke-Poll
         Save-State $state;
     }
 
+    # Only GitLab reports a draft: GitHub runs its checks on a draft pull request. The record
+    # clears once the request is ready, so a request put back to draft is reported again.
+    if ($tracker -eq 'gitlab' -and $snapshot.Request.Draft -and -not $state.Drafted)
+    {
+        Write-Event 'draft' $snapshot;
+        $state.Drafted = $true;
+        Save-State $state;
+        $printed = $true;
+    }
+    elseif (-not $snapshot.Request.Draft -and $state.Drafted)
+    {
+        $state.Drafted = $false;
+        Save-State $state;
+    }
+
     $headSha = "$($snapshot.Request.HeadSha)";
     if ($snapshot.Conflicted -and $state.Conflicts -notcontains $headSha)
     {
@@ -488,6 +528,32 @@ function Invoke-Poll
         $state.Pipelines = @($state.Pipelines) + $pipelineId;
         Save-State $state;
         $printed = $true;
+    }
+
+    # The wait for a pipeline is timed per head sha and only counts while the request is
+    # ready and not conflicting; the time is kept as Unix seconds.
+    if ($snapshot.Pipeline.State -eq 'none' -and -not $snapshot.Request.Draft -and -not $snapshot.Conflicted)
+    {
+        $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds();
+        if ($state.WaitingSha -cne $headSha)
+        {
+            $state.WaitingSha = $headSha;
+            $state.WaitingSince = $now;
+            Save-State $state;
+        }
+        if ($now - $state.WaitingSince -ge $PipelineGraceSeconds -and $state.NoPipelines -notcontains $headSha)
+        {
+            Write-Event 'no-pipeline' $snapshot;
+            $state.NoPipelines = @($state.NoPipelines) + $headSha;
+            Save-State $state;
+            $printed = $true;
+        }
+    }
+    elseif ($null -ne $state.WaitingSha)
+    {
+        $state.WaitingSha = $null;
+        $state.WaitingSince = 0;
+        Save-State $state;
     }
 
     $newComments = @($snapshot.Comments | Where-Object { $state.Comments -notcontains $_.Id });

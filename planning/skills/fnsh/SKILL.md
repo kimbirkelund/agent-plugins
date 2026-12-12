@@ -5,10 +5,12 @@ description:
   judged against every plan of the branch, which must all be finished, or on its
   request alone when the branch has no plan. Watches the request continuously,
   fixes pipeline failures and required review comments caused by the branch with
-  pushed `fixup!` commits, reports everything else, rebases on a conflict with
-  the default branch or when the request is behind it, and after the merge pulls
-  the target, removes the branch's worktree, deletes the local branch and
-  invokes the finish hook. Use when the user types /fnsh.
+  pushed `fixup!` commits, reports everything else, marks a GitLab draft merge
+  request ready, starts a GitLab pipeline for a head that has none (on GitHub it
+  tells the user), rebases on a conflict with the default branch or when the
+  request is behind it, and after the merge pulls the target, removes the
+  branch's worktree, deletes the local branch and invokes the finish hook. Use
+  when the user types /fnsh.
 argument-hint:
   "[plan key, name or title fragment to use only that plan, or omit for every
   plan of this branch]"
@@ -24,6 +26,8 @@ watches the request and exits with its events; you act on each one in order.
 
 ```
 find the plans (or none) ─> refuse unless every plan DONE and a selected plan is in BranchPlans ─> background Watch-PlanRequest ─> per event, in order:
+                                                                                         ├─ draft ──────────> GitLab only: glab mr update --ready
+                                                                                         ├─ no-pipeline ────> GitLab: create a pipeline once; GitHub: tell the user
                                                                                          ├─ pipeline-failed ─> fixer classifies ─> caused by branch: fix, verify, fixup!, push
                                                                                          ├─ comments ───────> fixer judges each ─> required: fix, verify, fixup!, push
                                                                                          ├─ conflict ───────> default target: fetch, rebase, fixer resolves, verify, user force-pushes
@@ -177,8 +181,8 @@ terminal, the watch was already started again before you began, so an event that
 arrives while you handle another comes as a new exit and waits its turn.
 
 Every event carries `Event`, `Request` (`Number`, `Url`, `State`, `Target`,
-`TargetIsDefault`, `HeadSha`), `Pipeline` (`State`, `Id`, `FailedJobs` with
-`Name`, `Id`, `Url`), `Conflicted`, `Behind` and `Comments`. `Comments` is
+`TargetIsDefault`, `HeadSha`, `Draft`), `Pipeline` (`State`, `Id`, `FailedJobs`
+with `Name`, `Id`, `Url`), `Conflicted`, `Behind` and `Comments`. `Comments` is
 filled only on the `comments` event; it is empty on every other.
 
 #### `no-request`
@@ -186,6 +190,40 @@ filled only on the `comments` event; it is empty on every other.
 Report that the branch has no request, and end. `/fnsh` does not create one. The
 run has ended, so this turn prints the final run summary as _End every turn of
 an active run with the run summary_ says.
+
+#### `draft`
+
+GitLab only; GitHub runs its checks on a draft, so the event never comes there.
+The merge request is a draft, and a project's pipeline rules may skip a draft.
+The event comes first among the events of its poll, once per draft spell, and
+again if the request is made a draft again after it was ready.
+
+Run `glab mr update <Number> --ready`, note it as an item in the run summary
+("marked the merge request ready"). The watch is already running again. This is
+one of the forge writes allowed in _Rules that bind the session_. When the
+command fails, report its output and keep watching: the event does not come
+again for this draft spell.
+
+#### `no-pipeline`
+
+The head sha has had no pipeline or checks past the watch's grace period
+(`-PipelineGraceSeconds`, 120 by default), while the request was neither a draft
+nor conflicting. It comes once per head sha. On GitLab a pipeline that belongs
+to another sha counts as none, and so does a head pipeline that is `canceled` or
+`skipped`, so a fresh merge request pipeline also starts after one was canceled
+on the head.
+
+- **GitLab**: run
+  `glab api --method POST projects/:id/merge_requests/<Number>/pipelines` once
+  for this head. This is one of the forge writes allowed in _Rules that bind the
+  session_. The new pipeline is then watched like any other. When the command
+  fails, report its output.
+- **GitHub**: fnsh starts nothing. Tell the user that no checks started for the
+  head, naming `Request.HeadSha`, since the cause is in the repository's
+  workflow triggers or settings.
+
+Either way note the event in the run summary. The watch is already running
+again.
 
 #### `pipeline-failed`
 
@@ -442,8 +480,10 @@ You do every commit, rebase and push; members never do.
 - **No forge writes.** Neither you nor a member posts, comments, replies,
   resolves, approves, merges or closes anything on the forge. The only writes
   are `git push` and, by you alone, the retry of a job judged flaky (see
-  `pipeline-failed`). Members never write to the forge. Verdicts on review
-  comments go to the user in this session.
+  `pipeline-failed`), marking a GitLab draft merge request ready (see `draft`)
+  and creating a GitLab pipeline for a head that has none (see `no-pipeline`).
+  Members never write to the forge. Verdicts on review comments go to the user
+  in this session.
 - **No force push.** Never `--force`, `--force-with-lease`, `-f` or a `+`
   refspec. After a rebase for `conflict` or `behind` the user pushes, and fixes
   made before that stay local.
