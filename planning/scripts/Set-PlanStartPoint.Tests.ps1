@@ -225,21 +225,25 @@ Describe 'Set-PlanStartPoint' {
             $r.Sha | Should -Be (Get-Sha $script:Fx.Other);
         }
 
-        It 'uses the origin ref when it is ahead of the local one' {
-            git -C $script:Fx.RepoRoot branch dev;
+        It 'uses the local tip when origin is ahead of the local one' {
+            git -C $script:Fx.RepoRoot switch --quiet -c dev;
+            Add-Commit $script:Fx.RepoRoot 'dev-work';
             git -C $script:Fx.RepoRoot push --quiet origin dev *> $null;
             git -C $script:Fx.Other fetch --quiet origin;
             git -C $script:Fx.Other switch --quiet dev;
-            Add-Commit $script:Fx.Other 'dev-work';
+            Add-Commit $script:Fx.Other 'origin-work';
             git -C $script:Fx.Other push --quiet origin dev *> $null;
+            git -C $script:Fx.RepoRoot fetch --quiet origin;
+            git -C $script:Fx.RepoRoot switch --quiet main;
             git -C $script:Fx.RepoRoot switch --quiet -c feat;
             $plan = Write-Plan $script:Fx 'dev' $null;
 
             $r = Invoke-Start $script:Fx $plan;
 
             $r.Action | Should -Be 'moved';
-            $r.Ref | Should -Be 'refs/remotes/origin/dev';
-            $r.Sha | Should -Be (Get-Sha $script:Fx.Other);
+            $r.Ref | Should -Be 'refs/heads/dev';
+            $r.Sha | Should -Be (Get-Sha $script:Fx.RepoRoot 'dev');
+            $r.Sha | Should -Not -Be (Get-Sha $script:Fx.RepoRoot 'refs/remotes/origin/dev');
         }
 
         It 'uses the local ref when it is ahead of the origin one' {
@@ -255,6 +259,51 @@ Describe 'Set-PlanStartPoint' {
             $r.Action | Should -Be 'moved';
             $r.Ref | Should -Be 'refs/heads/dev';
             $r.Sha | Should -Be (Get-Sha $script:Fx.RepoRoot 'dev');
+        }
+
+        It 'moves to the local tip when the local and origin refs have diverged' {
+            git -C $script:Fx.RepoRoot switch --quiet -c dev;
+            git -C $script:Fx.RepoRoot push --quiet origin dev *> $null;
+            Add-Commit $script:Fx.RepoRoot 'local-work';
+            git -C $script:Fx.Other fetch --quiet origin;
+            git -C $script:Fx.Other switch --quiet dev;
+            Add-Commit $script:Fx.Other 'remote-work';
+            git -C $script:Fx.Other push --quiet origin dev *> $null;
+            git -C $script:Fx.RepoRoot switch --quiet main;
+            git -C $script:Fx.RepoRoot switch --quiet -c feat;
+            $plan = Write-Plan $script:Fx 'dev' $null;
+
+            $r = Invoke-Start $script:Fx $plan;
+
+            $r.Action | Should -Be 'moved';
+            $r.Ref | Should -Be 'refs/heads/dev';
+            $r.Sha | Should -Be (Get-Sha $script:Fx.RepoRoot 'dev');
+        }
+
+        It 'does not fetch from origin when the local start branch exists' {
+            git -C $script:Fx.RepoRoot branch dev;
+            git -C $script:Fx.Other switch --quiet -c dev;
+            Add-Commit $script:Fx.Other 'dev-work';
+            git -C $script:Fx.Other push --quiet origin dev *> $null;
+            git -C $script:Fx.RepoRoot switch --quiet -c feat;
+            $plan = Write-Plan $script:Fx 'dev' $null;
+
+            Invoke-Start $script:Fx $plan | Out-Null;
+
+            git -C $script:Fx.RepoRoot rev-parse --verify --quiet refs/remotes/origin/dev *> $null;
+            $LASTEXITCODE | Should -Not -Be 0;
+        }
+
+        It 'fetches from origin when the local start branch does not exist' {
+            git -C $script:Fx.Other switch --quiet -c dev;
+            Add-Commit $script:Fx.Other 'dev-work';
+            git -C $script:Fx.Other push --quiet origin dev *> $null;
+            git -C $script:Fx.RepoRoot switch --quiet -c feat;
+            $plan = Write-Plan $script:Fx 'dev' $null;
+
+            Invoke-Start $script:Fx $plan | Out-Null;
+
+            Get-Sha $script:Fx.RepoRoot 'refs/remotes/origin/dev' | Should -Be (Get-Sha $script:Fx.Other);
         }
     }
 
@@ -272,21 +321,6 @@ Describe 'Set-PlanStartPoint' {
             $plan = Write-Plan $script:Fx 'nowhere' $null;
 
             { Invoke-StartThrowing $script:Fx $plan } | Should -Throw "*'feat'*nowhere*";
-        }
-
-        It 'throws when the local and origin refs have diverged' {
-            git -C $script:Fx.RepoRoot switch --quiet -c dev;
-            git -C $script:Fx.RepoRoot push --quiet origin dev *> $null;
-            Add-Commit $script:Fx.RepoRoot 'local-work';
-            git -C $script:Fx.Other fetch --quiet origin;
-            git -C $script:Fx.Other switch --quiet dev;
-            Add-Commit $script:Fx.Other 'remote-work';
-            git -C $script:Fx.Other push --quiet origin dev *> $null;
-            git -C $script:Fx.RepoRoot switch --quiet main;
-            git -C $script:Fx.RepoRoot switch --quiet -c feat;
-            $plan = Write-Plan $script:Fx 'dev' $null;
-
-            { Invoke-StartThrowing $script:Fx $plan } | Should -Throw '*diverged*';
         }
 
         It 'throws, and leaves the branch alone, when a move is needed and the work tree is dirty' {
