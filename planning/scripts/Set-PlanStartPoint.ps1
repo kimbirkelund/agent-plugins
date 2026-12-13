@@ -18,9 +18,10 @@
     - `moved`: the branch has no commits of its own, so `git reset --hard` puts it on the
       start ref and loses nothing.
 
-    The start ref: `git fetch origin <name>` is tried and a failure ignored. Of
-    `refs/heads/<name>` and `refs/remotes/origin/<name>`, one existing is used; both
-    existing, the one that contains the other is used; diverged is an error.
+    The start ref is local first: `refs/heads/<name>` when it exists, whatever
+    `refs/remotes/origin/<name>` holds, else `refs/remotes/origin/<name>`. Origin is
+    fetched (`git fetch origin <name>`, a failure ignored) only when the local branch is
+    absent.
 
     A branch has no commits of its own when HEAD is an ancestor of the start ref, or when
     another branch or remote-tracking ref contains HEAD (not the current branch itself nor
@@ -32,7 +33,7 @@
     Every refusal is a throw that names the branch and what to do: detached HEAD, a move
     needed while the default branch (the target of `refs/remotes/origin/HEAD`, else `main` or
     `master`) is checked out, no start
-    ref, diverged local and origin refs, a dirty work tree when a move is needed, or a
+    ref, a dirty work tree when a move is needed, or a
     branch with commits of its own that does not contain the start ref.
 
 .PARAMETER Plan
@@ -122,12 +123,17 @@ if (-not $branch)
     throw "HEAD is detached, so plan '$planPath' cannot be put on its start point '$startsFrom'. Check out the plan's branch and run again.";
 }
 
-# Best effort: the start branch may exist only on the remote, or be stale.
-git fetch --quiet origin $startsFrom *> $null;
-
 $localRef = "refs/heads/$startsFrom";
 $remoteRef = "refs/remotes/origin/$startsFrom";
 $hasLocal = Test-RefExists $localRef;
+
+# Best effort, and only when there is no local branch: the start branch may exist only on
+# the remote.
+if (-not $hasLocal)
+{
+    git fetch --quiet origin $startsFrom *> $null;
+}
+
 $hasRemote = Test-RefExists $remoteRef;
 
 if (-not $hasLocal -and -not $hasRemote)
@@ -135,16 +141,7 @@ if (-not $hasLocal -and -not $hasRemote)
     throw "Branch '$branch' cannot be put on start point '$startsFrom' (plan '$planPath'): neither '$localRef' nor '$remoteRef' exists. Create or fetch '$startsFrom', or fix the plan's Starts-from item with /pln.";
 }
 
-if ($hasLocal -and $hasRemote)
-{
-    if (Test-Ancestor $remoteRef $localRef) { $startRef = $localRef }
-    elseif (Test-Ancestor $localRef $remoteRef) { $startRef = $remoteRef }
-    else
-    {
-        throw "Branch '$branch' cannot be put on start point '$startsFrom' (plan '$planPath'): '$localRef' and '$remoteRef' have diverged. Reconcile them (rebase or reset the local branch), then run again.";
-    }
-}
-elseif ($hasLocal) { $startRef = $localRef }
+if ($hasLocal) { $startRef = $localRef }
 else { $startRef = $remoteRef }
 
 if (Test-Ancestor $startRef 'HEAD')
