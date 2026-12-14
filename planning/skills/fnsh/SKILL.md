@@ -5,12 +5,12 @@ description:
   judged against every plan of the branch, which must all be finished, or on its
   request alone when the branch has no plan. Watches the request continuously,
   fixes pipeline failures and required review comments caused by the branch with
-  pushed `fixup!` commits, reports everything else, marks a GitLab draft merge
-  request ready, starts a GitLab pipeline for a head that has none (on GitHub it
-  tells the user), rebases on a conflict with the default branch or when the
-  request is behind it, and after the merge pulls the target, removes the
-  branch's worktree, deletes the local branch and invokes the finish hook. Use
-  when the user types /fnsh.
+  pushed `fixup!` commits, reports everything else, reports when the watch could
+  not mark a GitLab draft ready or start a GitLab pipeline for a head that has
+  none (on GitHub it tells the user no checks started), rebases on a conflict
+  with the default branch or when the request is behind it, and after the merge
+  pulls the target, removes the branch's worktree, deletes the local branch and
+  invokes the finish hook. Use when the user types /fnsh.
 argument-hint:
   "[plan key, name or title fragment to use only that plan, or omit for every
   plan of this branch]"
@@ -26,8 +26,8 @@ watches the request and exits with its events; you act on each one in order.
 
 ```
 find the plans (or none) ─> refuse unless every plan DONE and a selected plan is in BranchPlans ─> background Watch-PlanRequest ─> per event, in order:
-                                                                                         ├─ draft ──────────> GitLab only: glab mr update --ready
-                                                                                         ├─ no-pipeline ────> GitLab: create a pipeline once; GitHub: tell the user
+                                                                                         ├─ draft ──────────> GitLab: the script's mark-ready failed; report Error
+                                                                                         ├─ no-pipeline ────> GitLab: the script's pipeline start failed; GitHub: tell the user
                                                                                          ├─ pipeline-failed ─> fixer classifies ─> caused by branch: fix, verify, fixup!, push
                                                                                          ├─ comments ───────> fixer judges each ─> required: fix, verify, fixup!, push
                                                                                          ├─ conflict ───────> default target: fetch, rebase, fixer resolves, verify, user force-pushes
@@ -182,8 +182,11 @@ arrives while you handle another comes as a new exit and waits its turn.
 
 Every event carries `Event`, `Request` (`Number`, `Url`, `State`, `Target`,
 `TargetIsDefault`, `HeadSha`, `Draft`), `Pipeline` (`State`, `Id`, `FailedJobs`
-with `Name`, `Id`, `Url`), `Conflicted`, `Behind` and `Comments`. `Comments` is
-filled only on the `comments` event; it is empty on every other.
+with `Name`, `Id`, `Url`), `Conflicted`, `Behind`, `Comments`, `Error` and
+`Actions`. `Comments` is filled only on the `comments` event; it is empty on
+every other. `Error` is null unless a forge write the script tried failed.
+`Actions` lists, one sentence each, the writes the script made since the last
+event.
 
 #### `no-request`
 
@@ -193,38 +196,22 @@ an active run with the run summary_ says.
 
 #### `draft`
 
-GitLab only; GitHub runs its checks on a draft, so the event never comes there.
-The merge request is a draft, and a project's pipeline rules may skip a draft.
-The event comes first among the events of its poll, once per draft spell, and
-again if the request is made a draft again after it was ready.
-
-Run `glab mr update <Number> --ready`, note it as an item in the run summary
-("marked the merge request ready"). The watch is already running again. This is
-one of the forge writes allowed in _Rules that bind the session_. When the
-command fails, report its output and keep watching: the event does not come
-again for this draft spell.
+GitLab only. The watch script marks a draft merge request ready itself, so the
+event means that failed. Report `Error` to the user, add it to the run summary
+and keep watching: the event does not come again for this draft spell.
 
 #### `no-pipeline`
 
-The head sha has had no pipeline or checks past the watch's grace period
-(`-PipelineGraceSeconds`, 120 by default), while the request was neither a draft
-nor conflicting. It comes once per head sha. On GitLab a pipeline that belongs
-to another sha counts as none, unless it is a merged-results or merge-train
-pipeline built from the head. A head pipeline that is `canceled` or `skipped`
-counts as none too, so a fresh merge request pipeline also starts after one was
-canceled on the head.
+The head sha has had no pipeline or checks past the grace period, while the
+request was neither a draft nor conflicting. It comes once per head sha.
 
-- **GitLab**: run
-  `glab api --method POST projects/:id/merge_requests/<Number>/pipelines` once
-  for this head. This is one of the forge writes allowed in _Rules that bind the
-  session_. The new pipeline is then watched like any other. When the command
-  fails, report its output.
-- **GitHub**: fnsh starts nothing. Tell the user that no checks started for the
-  head, naming `Request.HeadSha`, since the cause is in the repository's
+- **GitLab**: the watch script starts the pipeline itself, so the event means
+  that failed. Report `Error`.
+- **GitHub** (`Error` null): nothing starts a pipeline. Tell the user that no
+  checks started for `Request.HeadSha`, since the cause is in the repository's
   workflow triggers or settings.
 
-Either way note the event in the run summary. The watch is already running
-again.
+Add either to the run summary.
 
 #### `pipeline-failed`
 
@@ -425,6 +412,9 @@ is behind. Each item says:
 - when it was pushed, with the time from `date` and the pushed sha, or that it
   is not pushed.
 
+Every entry of an event's `Actions` is an item too: the writes the watch script
+made since the last event.
+
 A job judged flaky is one item per job. Its item replaces the fixed and pushed
 bullets above with:
 
@@ -481,10 +471,9 @@ You do every commit, rebase and push; members never do.
 - **No forge writes.** Neither you nor a member posts, comments, replies,
   resolves, approves, merges or closes anything on the forge. The only writes
   are `git push` and, by you alone, the retry of a job judged flaky (see
-  `pipeline-failed`), marking a GitLab draft merge request ready (see `draft`)
-  and creating a GitLab pipeline for a head that has none (see `no-pipeline`).
-  Members never write to the forge. Verdicts on review comments go to the user
-  in this session.
+  `pipeline-failed`). The watch script marks a GitLab draft ready and starts a
+  GitLab pipeline for a head that has none; you run neither. Members never write
+  to the forge. Verdicts on review comments go to the user in this session.
 - **No force push.** Never `--force`, `--force-with-lease`, `-f` or a `+`
   refspec. After a rebase for `conflict` or `behind` the user pushes, and fixes
   made before that stay local.
