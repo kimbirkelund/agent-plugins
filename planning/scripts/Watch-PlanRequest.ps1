@@ -12,9 +12,11 @@
       no-request       no request exists for the branch                 (ends the watch)
       merged           the request was merged                           (ends the watch)
       closed           the request was closed without merging           (ends the watch)
-      draft            the GitLab merge request is a draft; once per draft spell, and
-                       again after it was ready and became a draft once more. Never
-                       emitted on GitHub. Comes before every other event of its poll
+      draft            the GitLab merge request is a draft and could not be marked ready
+                       (Error is set); once per draft spell, and again after it was ready
+                       and became a draft once more. A draft the script marks ready prints
+                       nothing. Never emitted on GitHub. Comes before every other event of
+                       its poll
       conflict         the request conflicts with its target; once per head sha, and
                        again after the request is retargeted
       behind           the request is not conflicted but its head is behind its target
@@ -34,9 +36,14 @@
 
     Each event carries: Event, Request (Number, Url, State, Draft, Target, TargetIsDefault,
     HeadSha), Pipeline (State: none, running, passed or failed; Id; FailedJobs with Name,
-    Id and Url), Conflicted, Behind, and Comments. Comments is filled only on the
-    `comments` event and holds only the comments not emitted before (Id, Author, Body,
-    Path, Line, Resolved, Url); every other event carries an empty Comments list.
+    Id and Url), Conflicted, Behind, Comments, Error and Actions. Comments is filled only
+    on the `comments` event and holds only the comments not emitted before (Id, Author,
+    Body, Path, Line, Resolved, Url); every other event carries an empty Comments list.
+    Error is null unless the script tried a forge write that failed: then it is the
+    command's stderr, or its stdout when stderr is empty. Actions lists the forge writes
+    that succeeded since the last printed event, one sentence each (for example `marked
+    merge request !12 ready`); a successful write prints no event of its own, so the next
+    printed event, a terminal one included, carries it and the list starts over empty.
 
     What was emitted is recorded in a state file, so a restarted watch does not repeat an
     event. An event is marked as emitted when it is printed. The state also records the
@@ -54,8 +61,11 @@
     (once per sha), whose parents show the head it was built from. On GitHub the pipeline id is the head sha, since checks have no id of their
     own.
 
-    The script only reads the forge. It never posts, comments, resolves, approves or
-    merges anything.
+    The script reads the forge and makes one write: it marks a GitLab draft merge request
+    ready with `glab mr update <iid> --ready`. It never posts, comments, resolves,
+    approves or merges anything, and it leaves a GitHub draft pull request alone. A write
+    is tried once per draft spell; a failure is reported in the `draft` event's Error and
+    not retried.
 
     A failed poll (network, CLI error) is written to stderr and the loop continues; with
     -Once the script exits 1 instead.
@@ -438,9 +448,29 @@ function Get-GitLabSnapshot
     };
 }
 
+# Forge writes. They go through Invoke-Cli, which does not throw, so the caller can branch
+# on the exit code; Error is stderr, or stdout when stderr is empty.
+function Get-CliError($Result)
+{
+    $text = "$($Result.Stderr)".Trim();
+    if (-not $text) { $text = "$($Result.Stdout)".Trim() }
+
+    return $text;
+}
+
+function Set-GitLabMergeRequestReady($Iid)
+{
+    $result = Invoke-Cli @('mr', 'update', "$Iid", '--ready');
+
+    return [pscustomobject]@{
+        ExitCode = $result.ExitCode
+        Error    = Get-CliError $result
+    };
+}
+
 function Read-State
 {
-    $state = [pscustomobject]@{ Conflicts = @(); Behinds = @(); Pipelines = @(); Comments = @(); Target = $null; Drafted = $false; NoPipelines = @(); WaitingSha = $null; WaitingSince = 0 };
+    $state = [pscustomobject]@{ Actions = @(); Conflicts = @(); Behinds = @(); Pipelines = @(); Comments = @(); Target = $null; Drafted = $false; NoPipelines = @(); WaitingSha = $null; WaitingSince = 0 };
     if (Test-Path -LiteralPath $StatePath -PathType Leaf)
     {
         $saved = Get-Content -Raw -LiteralPath $StatePath | ConvertFrom-Json;
@@ -448,6 +478,7 @@ function Read-State
         {
             $state.$name = @(Get-Prop $saved $name | Where-Object { $null -ne $_ } | ForEach-Object { "$_" });
         }
+        $state.Actions = @(Get-Prop $saved 'Actions' | Where-Object { $null -ne $_ } | ForEach-Object { "$_" });
         $state.Target = Get-Prop $saved 'Target';
         $state.Drafted = [bool](Get-Prop $saved 'Drafted');
         $state.NoPipelines = @(Get-Prop $saved 'NoPipelines' | Where-Object { $null -ne $_ } | ForEach-Object { "$_" });
@@ -463,8 +494,12 @@ function Save-State($State)
     $State | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $StatePath;
 }
 
-function Write-Event([string]$Name, $Snapshot, $Comments = @())
+# $State supplies the pending Actions; the caller clears them and saves the state after
+# printing. $ErrorText is null unless a forge write failed.
+function Write-Event([string]$Name, $Snapshot, $Comments = @(), $State = $null, $ErrorText = $null)
 {
+    $actions = @();
+    if ($State) { $actions = @($State.Actions) }
     $watchEvent = [pscustomobject]@{
         Event      = $Name
         Request    = if ($Snapshot) { $Snapshot.Request } else { $null }
@@ -472,9 +507,20 @@ function Write-Event([string]$Name, $Snapshot, $Comments = @())
         Conflicted = if ($Snapshot) { $Snapshot.Conflicted } else { $false }
         Behind     = if ($Snapshot) { $Snapshot.Behind } else { $false }
         Comments   = @($Comments)
+        Error      = if ($ErrorText) { "$ErrorText" } else { $null }
+        Actions    = $actions
     };
     [Console]::Out.WriteLine(($watchEvent | ConvertTo-Json -Depth 6 -Compress));
     [Console]::Out.Flush();
+}
+
+# Called after an event was printed: the pending Actions went out with it, so they start
+# over empty. Saves only when there was something to clear.
+function Clear-Actions($State)
+{
+    if (@($State.Actions).Count -eq 0) { return }
+    $State.Actions = @();
+    Save-State $State;
 }
 
 # Prints the events of one poll; returns $true when an event ends the watch.
@@ -482,18 +528,21 @@ function Invoke-Poll
 {
     $snapshot = if ($tracker -eq 'github') { Get-GitHubSnapshot } else { Get-GitLabSnapshot }
 
+    $state = Read-State;
+
     if ($null -eq $snapshot)
     {
-        Write-Event 'no-request' $null;
+        Write-Event 'no-request' $null @() $state;
+        Clear-Actions $state;
         return [pscustomobject]@{ Ended = $true; Printed = $true };
     }
     if ($snapshot.Request.State -in 'merged', 'closed')
     {
-        Write-Event $snapshot.Request.State $snapshot;
+        Write-Event $snapshot.Request.State $snapshot @() $state;
+        Clear-Actions $state;
         return [pscustomobject]@{ Ended = $true; Printed = $true };
     }
 
-    $state = Read-State;
     $printed = $false;
 
     # A retarget can create a conflict that the head sha alone does not show, so the
@@ -513,12 +562,23 @@ function Invoke-Poll
 
     # Only GitLab reports a draft: GitHub runs its checks on a draft pull request. The record
     # clears once the request is ready, so a request put back to draft is reported again.
+    # The script marks it ready itself and prints nothing; the event means that failed.
+    # The record is written on failure too, so the attempt is not retried.
     if ($tracker -eq 'gitlab' -and $snapshot.Request.Draft -and -not $state.Drafted)
     {
-        Write-Event 'draft' $snapshot;
+        $ready = Set-GitLabMergeRequestReady $snapshot.Request.Number;
+        if ($ready.ExitCode -eq 0)
+        {
+            $state.Actions = @($state.Actions) + "marked merge request !$($snapshot.Request.Number) ready";
+        }
+        else
+        {
+            Write-Event 'draft' $snapshot @() $state $ready.Error;
+            $state.Actions = @();
+            $printed = $true;
+        }
         $state.Drafted = $true;
         Save-State $state;
-        $printed = $true;
     }
     elseif (-not $snapshot.Request.Draft -and $state.Drafted)
     {
@@ -529,7 +589,8 @@ function Invoke-Poll
     $headSha = "$($snapshot.Request.HeadSha)";
     if ($snapshot.Conflicted -and $state.Conflicts -notcontains $headSha)
     {
-        Write-Event 'conflict' $snapshot;
+        Write-Event 'conflict' $snapshot @() $state;
+        $state.Actions = @();
         $state.Conflicts = @($state.Conflicts) + $headSha;
         Save-State $state;
         $printed = $true;
@@ -537,7 +598,8 @@ function Invoke-Poll
 
     if ($snapshot.Behind -and -not $snapshot.Conflicted -and $state.Behinds -notcontains $headSha)
     {
-        Write-Event 'behind' $snapshot;
+        Write-Event 'behind' $snapshot @() $state;
+        $state.Actions = @();
         $state.Behinds = @($state.Behinds) + $headSha;
         Save-State $state;
         $printed = $true;
@@ -546,7 +608,8 @@ function Invoke-Poll
     $pipelineId = "$($snapshot.Pipeline.Id)";
     if ($snapshot.Pipeline.State -eq 'failed' -and $state.Pipelines -notcontains $pipelineId)
     {
-        Write-Event 'pipeline-failed' $snapshot;
+        Write-Event 'pipeline-failed' $snapshot @() $state;
+        $state.Actions = @();
         $state.Pipelines = @($state.Pipelines) + $pipelineId;
         Save-State $state;
         $printed = $true;
@@ -565,7 +628,8 @@ function Invoke-Poll
         }
         if ($now - $state.WaitingSince -ge $PipelineGraceSeconds -and $state.NoPipelines -notcontains $headSha)
         {
-            Write-Event 'no-pipeline' $snapshot;
+            Write-Event 'no-pipeline' $snapshot @() $state;
+            $state.Actions = @();
             $state.NoPipelines = @($state.NoPipelines) + $headSha;
             Save-State $state;
             $printed = $true;
@@ -581,7 +645,8 @@ function Invoke-Poll
     $newComments = @($snapshot.Comments | Where-Object { $state.Comments -notcontains $_.Id });
     if ($newComments.Count -gt 0)
     {
-        Write-Event 'comments' $snapshot $newComments;
+        Write-Event 'comments' $snapshot $newComments $state;
+        $state.Actions = @();
         $state.Comments = @($state.Comments) + @($newComments | ForEach-Object { $_.Id });
         Save-State $state;
         $printed = $true;

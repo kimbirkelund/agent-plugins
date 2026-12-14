@@ -14,6 +14,7 @@ BeforeAll {
             @{ Pattern = 'repo view*'; Key = 'repo' }
         )
         glab = @(
+            @{ Pattern = 'mr update*'; Key = 'mrupdate' }
             @{ Pattern = 'api projects/:id/merge_requests?*'; Key = 'mrs' }
             @{ Pattern = 'api --paginate --output ndjson projects/*/discussions*'; Key = 'discussions' }
             @{ Pattern = 'api projects/*/jobs*'; Key = 'jobs' }
@@ -352,6 +353,13 @@ BeforeAll {
         }
     }
 
+    function Get-WriteCalls($Fixture, [string]$Pattern = 'mr update*')
+    {
+        $log = Join-Path $Fixture.Responses 'calls.log';
+        if (-not (Test-Path -LiteralPath $log)) { return @() }
+        return @(Get-Content -LiteralPath $log | Where-Object { $_ -like $Pattern });
+    }
+
     function Get-EventNames($Result)
     {
         return @($Result.Events | ForEach-Object { $_.Event });
@@ -611,28 +619,98 @@ Describe 'Watch-PlanRequest' {
 
     Context 'draft event' {
 
-        It 'prints draft once for a GitLab draft across two polls' {
+        It 'marks a GitLab draft ready once and prints no draft event' {
             $f = New-Fixture -Forge gitlab;
             Set-GitLab $f (New-MergeRequest -Draft $true);
 
             $first = Invoke-Watch $f;
 
-            Get-EventNames $first | Should -Be @('draft');
-            $first.Events[0].Request.Draft | Should -BeTrue;
+            Get-EventNames $first | Should -Be @('none');
+            Get-WriteCalls $f | Should -Be @('mr update 12 --ready');
             Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+            Get-WriteCalls $f | Should -HaveCount 1;
         }
 
-        It 'prints draft again when a GitLab request is ready and then a draft again' {
+        It 'marks ready again when a GitLab request is ready and then a draft again' {
             $f = New-Fixture -Forge gitlab;
             Set-GitLab $f (New-MergeRequest -Draft $true);
-            Get-EventNames (Invoke-Watch $f) | Should -Be @('draft');
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+            Get-WriteCalls $f | Should -HaveCount 1;
 
             Set-GitLab $f (New-MergeRequest -Draft $false);
-            $ready = Invoke-Watch $f;
-            Get-EventNames $ready | Should -Be @('none');
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+            Get-WriteCalls $f | Should -HaveCount 1;
 
             Set-GitLab $f (New-MergeRequest -Draft $true);
-            Get-EventNames (Invoke-Watch $f) | Should -Be @('draft');
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+            Get-WriteCalls $f | Should -HaveCount 2;
+        }
+
+        It 'prints draft with Error set to stderr when marking ready fails, once' {
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -Draft $true);
+            Set-Response $f 'mrupdate' '' -ExitCode 1 -Stderr 'glab: 403 Forbidden';
+
+            $first = Invoke-Watch $f;
+
+            Get-EventNames $first | Should -Be @('draft');
+            $first.Events[0].Error | Should -Be 'glab: 403 Forbidden';
+            $first.Events[0].Request.Draft | Should -BeTrue;
+            @($first.Events[0].Actions) | Should -HaveCount 0;
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+            Get-WriteCalls $f | Should -HaveCount 1;
+        }
+
+        It 'falls back to stdout for Error when stderr is empty' {
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -Draft $true);
+            Set-Response $f 'mrupdate' 'could not update' -ExitCode 1;
+
+            (Invoke-Watch $f).Events[0].Error | Should -Be 'could not update';
+        }
+
+        It 'carries the action in the next event and an empty list in the one after' {
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -Draft $true);
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+
+            Set-GitLab $f (New-MergeRequest -Draft $true -Conflicts $true);
+            $conflict = Invoke-Watch $f;
+            Get-EventNames $conflict | Should -Be @('conflict');
+            @($conflict.Events[0].Actions) | Should -Be @('marked merge request !12 ready');
+            $conflict.Events[0].Error | Should -BeNullOrEmpty;
+
+            Set-GitLab $f (New-MergeRequest -Draft $true -Conflicts $true -Sha 'ccc333');
+            $again = Invoke-Watch $f;
+            Get-EventNames $again | Should -Be @('conflict');
+            @($again.Events[0].Actions) | Should -HaveCount 0;
+        }
+
+        It 'carries the action in a later merged event' {
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -Draft $true);
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+
+            Set-GitLab $f (New-MergeRequest -State merged);
+            $merged = Invoke-Watch $f;
+
+            Get-EventNames $merged | Should -Be @('merged');
+            @($merged.Events[0].Actions) | Should -Be @('marked merge request !12 ready');
+        }
+
+        It 'does not exit under UntilEvent on a successful mark-ready' {
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -Draft $true);
+            Set-Response $f 'mr' (New-MergeRequest -Draft $true) -Call 1;
+            Set-Response $f 'mr' (New-MergeRequest -Draft $true -Conflicts $true) -Call 2;
+
+            $result = Invoke-Watch $f @('-UntilEvent', '-IntervalSeconds', '0.1');
+
+            $result.ExitCode | Should -Be 0;
+            Get-EventNames $result | Should -Be @('conflict');
+            @($result.Events[0].Actions) | Should -Be @('marked merge request !12 ready');
+            Get-Content -LiteralPath (Join-Path $f.Responses 'mr.count') | Should -Be '2';
+            Get-WriteCalls $f | Should -HaveCount 1;
         }
 
         It 'carries Draft false on a GitLab request that is ready' {
@@ -650,12 +728,25 @@ Describe 'Watch-PlanRequest' {
 
             Get-EventNames $result | Should -Be @('conflict');
             $result.Events[0].Request.Draft | Should -BeTrue;
+            @($result.Events[0].Actions) | Should -HaveCount 0;
+        }
+
+        It 'makes no write call and prints nothing for a GitHub draft' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Draft $true);
+
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+            Get-WriteCalls $f '*update*' | Should -HaveCount 0;
+            Get-WriteCalls $f 'pr edit*' | Should -HaveCount 0;
+            Get-WriteCalls $f 'pr ready*' | Should -HaveCount 0;
         }
 
         It 'prints draft before every other event of the poll' {
             $f = New-Fixture -Forge gitlab;
             $discussions = @(@{ id = 'd1'; notes = @(@{ id = 1; body = 'x'; system = $false; author = @{ username = 'a' } }) });
             Set-GitLab $f (New-MergeRequest -Draft $true -Conflicts $true -Pipeline @{ id = 9; status = 'failed' }) -Discussions $discussions -Jobs @(@{ id = 3; name = 'j' });
+
+            Set-Response $f 'mrupdate' '' -ExitCode 1 -Stderr 'nope';
 
             Get-EventNames (Invoke-Watch $f) | Should -Be @('draft', 'conflict', 'pipeline-failed', 'comments');
         }
@@ -729,7 +820,7 @@ Describe 'Watch-PlanRequest' {
 
             $f = New-Fixture -Forge gitlab;
             Set-GitLab $f (New-MergeRequest -Draft $true);
-            Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('draft');
+            Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('none');
             Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('none');
         }
 
