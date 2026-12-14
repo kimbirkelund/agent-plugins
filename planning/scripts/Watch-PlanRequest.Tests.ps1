@@ -18,6 +18,7 @@ BeforeAll {
             @{ Pattern = 'api --paginate --output ndjson projects/*/discussions*'; Key = 'discussions' }
             @{ Pattern = 'api projects/*/jobs*'; Key = 'jobs' }
             @{ Pattern = 'api projects/*/merge_requests/*'; Key = 'mr' }
+            @{ Pattern = 'api projects/345/repository/commits/*'; Key = 'commits' }
             @{ Pattern = 'api projects/*'; Key = 'project' }
         )
     };
@@ -197,13 +198,21 @@ BeforeAll {
         Set-Response $Fixture 'repo' @{ defaultBranchRef = @{ name = $DefaultBranch } };
     }
 
-    function Set-GitLab($Fixture, $MergeRequest, [object[]]$Discussions = @(), [object[]]$Jobs = @(), [string]$DefaultBranch = 'main')
+    function Set-GitLab($Fixture, $MergeRequest, [object[]]$Discussions = @(), [object[]]$Jobs = @(), [string]$DefaultBranch = 'main', $Commit = $null)
     {
         Set-Response $Fixture 'mrs' (ConvertTo-Json -InputObject @(@{ iid = $MergeRequest.iid; project_id = $MergeRequest.project_id }) -Depth 3);
         Set-Response $Fixture 'mr' $MergeRequest;
         Set-Response $Fixture 'discussions' (@($Discussions | ForEach-Object { ConvertTo-Json -InputObject $_ -Depth 10 -Compress }) -join "`n");
         Set-Response $Fixture 'jobs' (ConvertTo-Json -InputObject @($Jobs) -Depth 10);
         Set-Response $Fixture 'project' @{ id = 345; default_branch = $DefaultBranch };
+        if ($null -ne $Commit) { Set-Response $Fixture 'commits' $Commit }
+    }
+
+    function Get-CommitsCalls($Fixture)
+    {
+        $log = Join-Path $Fixture.Responses 'calls.log';
+        if (-not (Test-Path -LiteralPath $log)) { return @() }
+        return @(Get-Content -LiteralPath $log | Where-Object { $_ -match 'repository/commits/' });
     }
 
     # Runs the watch in this process with &, the way the child process ran it: working
@@ -747,13 +756,25 @@ Describe 'Watch-PlanRequest' {
 
         It 'treats a GitLab pipeline for another sha as none' {
             $f = New-Fixture -Forge gitlab;
-            Set-GitLab $f (New-MergeRequest -Sha 'new' -Pipeline @{ id = 9; status = 'failed'; sha = 'old' });
+            Set-GitLab $f (New-MergeRequest -Sha 'new' -Pipeline @{ id = 9; status = 'failed'; sha = 'old'; ref = 'feature/login' });
 
             $result = Invoke-Watch $f -Extra @('-Once', '-PipelineGraceSeconds', '0');
 
             Get-EventNames $result | Should -Be @('no-pipeline');
             $result.Events[0].Pipeline.State | Should -Be 'none';
             $result.Events[0].Pipeline.Id | Should -BeNullOrEmpty;
+            Get-CommitsCalls $f | Should -BeNullOrEmpty;
+        }
+
+        It 'treats a GitLab pipeline for another sha without a ref as none and makes no commit call' {
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -Sha 'new' -Pipeline @{ id = 9; status = 'failed'; sha = 'old' });
+
+            $result = Invoke-Watch $f -Extra @('-Once', '-PipelineGraceSeconds', '0');
+
+            Get-EventNames $result | Should -Be @('no-pipeline');
+            $result.Events[0].Pipeline.State | Should -Be 'none';
+            Get-CommitsCalls $f | Should -BeNullOrEmpty;
         }
 
         It 'prints no-pipeline for a GitLab head pipeline that was canceled or skipped' {
@@ -1050,6 +1071,103 @@ Describe 'Watch-PlanRequest' {
             $result.ExitCode | Should -Be 0;
             $result.Lines.Count | Should -Be 1;
             $result.Events[0].Event | Should -Be 'none';
+        }
+    }
+
+    Context 'GitLab merged-results pipelines' {
+
+        BeforeAll {
+            $script:Grace = @('-Once', '-PipelineGraceSeconds', '0');
+            $script:MergeCommit = @{ id = 'merge1'; parent_ids = @('target1', 'bbb222') };
+        }
+
+        It 'prints pipeline-failed for a failed pipeline on the merge ref of the head' {
+            $f = New-Fixture -Forge gitlab;
+            $pipeline = @{ id = 555; status = 'failed'; sha = 'merge1'; ref = 'refs/merge-requests/12/merge' };
+            $jobs = @(@{ id = 77; name = 'unit-tests'; web_url = 'https://gitlab.com/group/widget/-/jobs/77' });
+            Set-GitLab $f (New-MergeRequest -Pipeline $pipeline) -Jobs $jobs -Commit $script:MergeCommit;
+
+            $result = Invoke-Watch $f -Extra $script:Grace;
+
+            Get-EventNames $result | Should -Be @('pipeline-failed');
+            $result.Events[0].Pipeline.Id | Should -Be 555;
+            $result.Events[0].Pipeline.FailedJobs[0].Name | Should -Be 'unit-tests';
+        }
+
+        It 'prints pipeline-failed for a failed pipeline on the train ref of the head' {
+            $f = New-Fixture -Forge gitlab;
+            $pipeline = @{ id = 556; status = 'failed'; sha = 'merge1'; ref = 'refs/merge-requests/12/train' };
+            $jobs = @(@{ id = 78; name = 'unit-tests'; web_url = 'https://gitlab.com/group/widget/-/jobs/78' });
+            Set-GitLab $f (New-MergeRequest -Pipeline $pipeline) -Jobs $jobs -Commit $script:MergeCommit;
+
+            $result = Invoke-Watch $f -Extra $script:Grace;
+
+            Get-EventNames $result | Should -Be @('pipeline-failed');
+            $result.Events[0].Pipeline.FailedJobs[0].Name | Should -Be 'unit-tests';
+        }
+
+        It 'counts a running pipeline on the merge ref of the head as the pipeline' {
+            $f = New-Fixture -Forge gitlab;
+            $pipeline = @{ id = 557; status = 'running'; sha = 'merge1'; ref = 'refs/merge-requests/12/merge' };
+            Set-GitLab $f (New-MergeRequest -Pipeline $pipeline) -Commit $script:MergeCommit;
+
+            $result = Invoke-Watch $f -Extra $script:Grace;
+
+            Get-EventNames $result | Should -Not -Contain 'no-pipeline';
+            Get-EventNames $result | Should -Be @('none');
+        }
+
+        It 'counts a merge ref pipeline built from another head as none' {
+            $f = New-Fixture -Forge gitlab;
+            $pipeline = @{ id = 558; status = 'failed'; sha = 'merge1'; ref = 'refs/merge-requests/12/merge' };
+            $stale = @{ id = 'merge1'; parent_ids = @('target1', 'old999') };
+            Set-GitLab $f (New-MergeRequest -Pipeline $pipeline) -Commit $stale;
+
+            $result = Invoke-Watch $f -Extra $script:Grace;
+
+            Get-EventNames $result | Should -Be @('no-pipeline');
+            $result.Events[0].Pipeline.State | Should -Be 'none';
+        }
+
+        It 'fetches the commit of a merged-results pipeline once across polls' {
+            $f = New-Fixture -Forge gitlab;
+            $pipeline = @{ id = 559; status = 'failed'; sha = 'merge1'; ref = 'refs/merge-requests/12/merge' };
+            Set-GitLab $f (New-MergeRequest -Pipeline $pipeline) -Commit $script:MergeCommit;
+            Set-Response $f 'mr' (New-MergeRequest -State 'merged' -Pipeline $pipeline) -Call 3;
+
+            $result = Invoke-Watch $f @('-IntervalSeconds', '0.1');
+
+            Get-EventNames $result | Should -Be @('pipeline-failed', 'merged');
+            Get-Content -LiteralPath (Join-Path $f.Responses 'mr.count') | Should -Be '3';
+            @(Get-CommitsCalls $f).Count | Should -Be 1;
+        }
+
+        It 'fails the poll when the commit lookup fails and recovers on the next poll' {
+            $f = New-Fixture -Forge gitlab;
+            $pipeline = @{ id = 560; status = 'failed'; sha = 'merge1'; ref = 'refs/merge-requests/12/merge' };
+            Set-GitLab $f (New-MergeRequest -Pipeline $pipeline);
+            Set-Response $f 'commits' '' -Call 1 -ExitCode 1 -Stderr 'error connecting to gitlab.com';
+            Set-Response $f 'commits' $script:MergeCommit -Call 2;
+
+            $first = Invoke-Watch $f -Extra $script:Grace;
+
+            $first.Stderr | Should -Match 'poll failed.*error connecting to gitlab\.com';
+            $first.Lines.Count | Should -Be 0;
+
+            $second = Invoke-Watch $f -Extra $script:Grace;
+
+            Get-EventNames $second | Should -Be @('pipeline-failed');
+        }
+
+        It 'makes no commit call for a pipeline of another merge request merge ref' {
+            $f = New-Fixture -Forge gitlab;
+            $pipeline = @{ id = 561; status = 'failed'; sha = 'merge1'; ref = 'refs/merge-requests/99/merge' };
+            Set-GitLab $f (New-MergeRequest -Pipeline $pipeline) -Commit $script:MergeCommit;
+
+            $result = Invoke-Watch $f -Extra $script:Grace;
+
+            Get-EventNames $result | Should -Be @('no-pipeline');
+            Get-CommitsCalls $f | Should -BeNullOrEmpty;
         }
     }
 
