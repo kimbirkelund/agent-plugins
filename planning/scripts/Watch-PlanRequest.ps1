@@ -24,7 +24,8 @@
       no-pipeline      the head sha has had no pipeline or checks for at least
                        -PipelineGraceSeconds, counted from the first poll that saw it
                        while the request was neither a draft nor conflicted; once per head
-                       sha. A GitLab pipeline for another sha counts as no pipeline
+                       sha. A GitLab pipeline for another sha counts as no pipeline, unless
+                       it is a merged-results or merge-train pipeline built from the head
       comments         review comments or discussion notes not emitted before
 
     A terminal event (the first three) is the only event its poll prints, and the script
@@ -48,8 +49,9 @@
     read with `gh pr view`, `gh api graphql --paginate` (inline review threads, every
     page; up to 100 comments per thread) and `gh repo view`. GitLab is read with
     `glab api` alone: the newest merge request whose source branch is -Branch, that
-    request, its failed pipeline jobs, its discussions (`--paginate`, every page) and the
-    project. On GitHub the pipeline id is the head sha, since checks have no id of their
+    request, its failed pipeline jobs, its discussions (`--paginate`, every page), the
+    project and, for a merged-results or merge-train pipeline, that pipeline's merge commit
+    (once per sha), whose parents show the head it was built from. On GitHub the pipeline id is the head sha, since checks have no id of their
     own.
 
     The script only reads the forge. It never posts, comments, resolves, approves or

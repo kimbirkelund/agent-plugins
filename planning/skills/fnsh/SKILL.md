@@ -209,9 +209,10 @@ again for this draft spell.
 The head sha has had no pipeline or checks past the watch's grace period
 (`-PipelineGraceSeconds`, 120 by default), while the request was neither a draft
 nor conflicting. It comes once per head sha. On GitLab a pipeline that belongs
-to another sha counts as none, and so does a head pipeline that is `canceled` or
-`skipped`, so a fresh merge request pipeline also starts after one was canceled
-on the head.
+to another sha counts as none, unless it is a merged-results or merge-train
+pipeline built from the head. A head pipeline that is `canceled` or `skipped`
+counts as none too, so a fresh merge request pipeline also starts after one was
+canceled on the head.
 
 - **GitLab**: run
   `glab api --method POST projects/:id/merge_requests/<Number>/pipelines` once
