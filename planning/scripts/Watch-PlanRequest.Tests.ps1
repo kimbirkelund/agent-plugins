@@ -502,6 +502,7 @@ Describe 'Watch-PlanRequest' {
             $comments[2].Line | Should -Be 4;
             $comments[2].Resolved | Should -BeTrue;
             $comments[2].Url | Should -Be 'https://github.com/group/widget/pull/7#discussion_r901';
+            foreach ($comment in $comments) { $comment.PSObject.Properties.Name | Should -Contain 'DiscussionId'; $comment.DiscussionId | Should -BeNullOrEmpty }
             Get-Content -LiteralPath (Join-Path $f.Responses 'calls.log') | Where-Object { $_ -like 'api graphql*' } | Should -BeLike '*owner=group*name=widget*number=7*';
         }
     }
@@ -618,8 +619,10 @@ Describe 'Watch-PlanRequest' {
             $comments[0].Line | Should -Be 9;
             $comments[0].Resolved | Should -BeFalse;
             $comments[0].Url | Should -Be 'https://gitlab.com/group/widget/-/merge_requests/12#note_1001';
+            $comments[0].DiscussionId | Should -Be 'd1';
             $comments[1].Id | Should -Be '1003';
             $comments[1].Resolved | Should -BeNullOrEmpty;
+            $comments[1].DiscussionId | Should -Be 'd2';
         }
     }
 
