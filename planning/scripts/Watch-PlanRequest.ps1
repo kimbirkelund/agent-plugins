@@ -24,7 +24,8 @@
       no-pipeline      the head sha has had no pipeline or checks for at least
                        -PipelineGraceSeconds, counted from the first poll that saw it
                        while the request was neither a draft nor conflicted; once per head
-                       sha. A GitLab pipeline for another sha counts as no pipeline
+                       sha. A GitLab pipeline for another sha counts as no pipeline, unless
+                       it is a merged-results or merge-train pipeline built from the head
       comments         review comments or discussion notes not emitted before
 
     A terminal event (the first three) is the only event its poll prints, and the script
@@ -48,8 +49,9 @@
     read with `gh pr view`, `gh api graphql --paginate` (inline review threads, every
     page; up to 100 comments per thread) and `gh repo view`. GitLab is read with
     `glab api` alone: the newest merge request whose source branch is -Branch, that
-    request, its failed pipeline jobs, its discussions (`--paginate`, every page) and the
-    project. On GitHub the pipeline id is the head sha, since checks have no id of their
+    request, its failed pipeline jobs, its discussions (`--paginate`, every page), the
+    project and, for a merged-results or merge-train pipeline, that pipeline's merge commit
+    (once per sha), whose parents show the head it was built from. On GitHub the pipeline id is the head sha, since checks have no id of their
     own.
 
     The script only reads the forge. It never posts, comments, resolves, approves or
@@ -331,6 +333,10 @@ function Get-GitHubSnapshot
     };
 }
 
+# Parent ids per pipeline sha: a commit's parents never change, so one lookup serves
+# every later poll of this process.
+$script:CommitParents = @{};
+
 function Get-GitLabSnapshot
 {
     # A branch can carry several merge requests over time (an old closed one beside the
@@ -353,10 +359,26 @@ function Get-GitLabSnapshot
     }
 
     # head_pipeline can still be the previous commit's pipeline right after a push, so a
-    # pipeline for another sha is no pipeline of this head.
+    # pipeline is the head's only when its sha is the head sha, or when it runs on the
+    # merge or train ref of this request and the parents of its temporary merge commit
+    # include the head sha. Any other pipeline for another sha is no pipeline of this head.
     $headPipeline = Get-Prop $mr 'head_pipeline';
     $pipelineSha = Get-Prop $headPipeline 'sha';
-    if ($null -ne $pipelineSha -and "$pipelineSha" -cne "$($mr.sha)") { $headPipeline = $null }
+    if ($null -ne $pipelineSha -and "$pipelineSha" -cne "$($mr.sha)")
+    {
+        $pipelineRef = "$(Get-Prop $headPipeline 'ref')";
+        $isMergedResults = $pipelineRef -ceq "refs/merge-requests/$($mr.iid)/merge" -or $pipelineRef -ceq "refs/merge-requests/$($mr.iid)/train";
+        if ($isMergedResults)
+        {
+            if (-not $script:CommitParents.ContainsKey("$pipelineSha"))
+            {
+                $commit = Invoke-CliJson @('api', "$project/repository/commits/$pipelineSha");
+                $script:CommitParents["$pipelineSha"] = @(Get-Prop $commit 'parent_ids');
+            }
+            if ($script:CommitParents["$pipelineSha"] -cnotcontains "$($mr.sha)") { $headPipeline = $null }
+        }
+        else { $headPipeline = $null }
+    }
     $pipelineState = if ($null -eq $headPipeline) { 'none' }
     else
     {
