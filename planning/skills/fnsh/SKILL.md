@@ -29,7 +29,7 @@ find the plans (or none) ─> refuse unless every plan DONE and a selected plan 
                                                                                          ├─ draft ──────────> GitLab: the script's mark-ready failed; report Error
                                                                                          ├─ no-pipeline ────> GitLab: the script's pipeline start failed; GitHub: tell the user
                                                                                          ├─ pipeline-failed ─> fixer classifies ─> caused by branch: fix, verify, fixup!, push
-                                                                                         ├─ comments ───────> fixer judges each ─> required: fix, verify, fixup!, push
+                                                                                         ├─ comments ───────> fixer judges each ─> required: fix, verify, fixup!, push, GitLab draft reply
                                                                                          ├─ conflict ───────> default target: fetch, rebase, fixer resolves, verify, user force-pushes
                                                                                          ├─ behind ─────────> default target: fetch, rebase, verify, user force-pushes
                                                                                          ├─ merged ─────────> Remove-PlanWorktree ─> finish hook ─> end
@@ -184,9 +184,11 @@ Every event carries `Event`, `Request` (`Number`, `Url`, `State`, `Target`,
 `TargetIsDefault`, `HeadSha`, `Draft`), `Pipeline` (`State`, `Id`, `FailedJobs`
 with `Name`, `Id`, `Url`), `Conflicted`, `Behind`, `Comments`, `Error` and
 `Actions`. `Comments` is filled only on the `comments` event; it is empty on
-every other. `Error` is null unless a forge write the script tried failed.
-`Actions` lists, one sentence each, the writes the script made since the last
-event.
+every other. Each comment carries `Id`, `Author`, `Body`, `Path`, `Line`,
+`Resolved`, `Url` and `DiscussionId`, the GitLab discussion the comment belongs
+to, `null` on GitHub. `Error` is null unless a forge write the script tried
+failed. `Actions` lists, one sentence each, the writes the script made since the
+last event.
 
 #### `no-request`
 
@@ -270,6 +272,41 @@ Only `required` comments are fixed: the fixer fixes, the verifier runs the
 checks to verify with, you commit a `fixup!` and push. The others are not fixed.
 The user gets every verdict with its reason. Each comment is one item in the run
 summary.
+
+**Draft reply.** Once the `fixup!` commit for a `required` comment exists, run
+the script below for that comment. Do it whatever happened to the push: pushed,
+rejected, or held back for the user's force-push (see _While the rebased branch
+waits for the user's force-push_). The draft stays unpublished, so the user
+publishes it after their own push.
+
+```pwsh
+pwsh -File "${CLAUDE_PLUGIN_ROOT}/scripts/New-PlanDraftReply.ps1" -DiscussionId <DiscussionId> -Body '<body>' [-Resolve]
+```
+
+- `-DiscussionId` is the comment's `DiscussionId`. When it is `null`, which
+  covers every GitHub comment, do not run the script: nothing is written, and
+  the item says `no draft reply (GitHub)`.
+- `-Body` is one or two plain sentences, written by you from the fixer's report,
+  saying what changed. It names no commit sha, since a sha goes stale when the
+  user autosquashes before merge. Pass it as one single-quoted shell argument,
+  writing each embedded apostrophe as `'\''`, so the shell neither splits nor
+  expands it.
+- Pass `-Resolve` only when the comment's `Resolved` is `false`. With `null`
+  (not resolvable) or `true`, the draft is a plain reply.
+- Only a `required` comment that was fixed gets a draft. The other verdicts, and
+  a comment whose fix failed its two rounds, get none.
+- The script prints one JSON object: `Created`, `DraftNoteId`, `Resolve` and
+  `Error`. It reports a failed forge call in that object and does not throw. A
+  failed draft never fails the fix: the `fixup!` commit stands. It throws only
+  when the remote is not GitLab, the CLI is missing or the branch has no merge
+  request. Its result maps to the run summary like this:
+  - `Created` true and `Error` null: `draft reply created`.
+  - `Created` true and `Error` set (the fallback, with `Resolve` false):
+    `draft reply created, without resolve: <Error>`.
+  - `Created` false, or the script threw: `draft reply failed: <Error>`, or the
+    exception text when it threw.
+  - `DiscussionId` null, so the script did not run: `no draft reply (GitHub)`.
+- Members never run it.
 
 #### `conflict`
 
@@ -412,6 +449,11 @@ is behind. Each item says:
 - when it was pushed, with the time from `date` and the pushed sha, or that it
   is not pushed.
 
+A fixed comment's item also says exactly one of: `draft reply created`,
+`draft reply created, without resolve: <error>`, `draft reply failed: <error>`,
+or `no draft reply (GitHub)`. The mapping from the script's result is under
+`comments`.
+
 Every entry of an event's `Actions` is an item too: the writes the watch script
 made since the last event.
 
@@ -468,12 +510,16 @@ You do every commit, rebase and push; members never do.
 - **`fixup!` targeting.** Every fix is a `fixup!` on the commit that introduced
   the code, or, when no branch commit did, on the branch commit that made the
   fix necessary.
-- **No forge writes.** Neither you nor a member posts, comments, replies,
-  resolves, approves, merges or closes anything on the forge. The only writes
-  are `git push` and, by you alone, the retry of a job judged flaky (see
-  `pipeline-failed`). The watch script marks a GitLab draft ready and starts a
-  GitLab pipeline for a head that has none; you run neither. Members never write
-  to the forge. Verdicts on review comments go to the user in this session.
+- **No forge writes.** The only writes are `git push` and, by you alone, the
+  retry of a job judged flaky (see `pipeline-failed`) and a GitLab draft note
+  replying to a comment the run fixed (see `comments`). You never publish a
+  draft: the user does. Apart from those, neither you nor a member posts,
+  comments, replies, resolves, approves, merges or closes anything on the forge;
+  posting a published comment, resolving a thread, approving, merging and
+  closing stay forbidden. The watch script marks a GitLab draft ready and starts
+  a GitLab pipeline for a head that has none; you run neither. Members never
+  write to the forge. Verdicts on review comments go to the user in this
+  session.
 - **No force push.** Never `--force`, `--force-with-lease`, `-f` or a `+`
   refspec. After a rebase for `conflict` or `behind` the user pushes, and fixes
   made before that stay local.

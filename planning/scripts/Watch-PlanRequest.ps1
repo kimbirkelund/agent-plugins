@@ -41,7 +41,8 @@
     HeadSha), Pipeline (State: none, running, passed or failed; Id; FailedJobs with Name,
     Id and Url), Conflicted, Behind, Comments, Error and Actions. Comments is filled only
     on the `comments` event and holds only the comments not emitted before (Id, Author,
-    Body, Path, Line, Resolved, Url); every other event carries an empty Comments list.
+    Body, Path, Line, Resolved, Url, DiscussionId: on GitLab the id of the discussion the
+    note belongs to, on GitHub null); every other event carries an empty Comments list.
     Error is null unless the script tried a forge write that failed: then it is the
     command's stderr, or its stdout when stderr is empty. Actions lists the forge writes
     that succeeded since the last printed event, one sentence each (for example `marked
@@ -230,16 +231,17 @@ function Get-Prop($Object, [string]$Name)
     return $Object.$Name;
 }
 
-function New-Comment($Id, $Author, $Body, $Path, $Line, $Resolved, $Url)
+function New-Comment($Id, $Author, $Body, $Path, $Line, $Resolved, $Url, $DiscussionId = $null)
 {
     return [pscustomobject]@{
-        Id       = "$Id"
-        Author   = $Author
-        Body     = $Body
-        Path     = $Path
-        Line     = $Line
-        Resolved = $Resolved
-        Url      = $Url
+        Id           = "$Id"
+        Author       = $Author
+        Body         = $Body
+        Path         = $Path
+        Line         = $Line
+        Resolved     = $Resolved
+        Url          = $Url
+        DiscussionId = $DiscussionId
     };
 }
 
@@ -428,7 +430,7 @@ function Get-GitLabSnapshot
             $line = Get-Prop $position 'new_line';
             if ($null -eq $line) { $line = Get-Prop $position 'old_line' }
             $resolved = if (Get-Prop $note 'resolvable') { [bool](Get-Prop $note 'resolved') } else { $null }
-            $comments.Add((New-Comment $note.id (Get-Prop (Get-Prop $note 'author') 'username') $note.body $path $line $resolved "$($mr.web_url)#note_$($note.id)"));
+            $comments.Add((New-Comment $note.id (Get-Prop (Get-Prop $note 'author') 'username') $note.body $path $line $resolved "$($mr.web_url)#note_$($note.id)" (Get-Prop $discussion 'id')));
         }
     }
 
