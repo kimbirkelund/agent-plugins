@@ -14,6 +14,7 @@ BeforeAll {
             @{ Pattern = 'repo view*'; Key = 'repo' }
         )
         glab = @(
+            @{ Pattern = 'api --method POST*'; Key = 'pipelinepost' }
             @{ Pattern = 'mr update*'; Key = 'mrupdate' }
             @{ Pattern = 'api projects/:id/merge_requests?*'; Key = 'mrs' }
             @{ Pattern = 'api --paginate --output ndjson projects/*/discussions*'; Key = 'discussions' }
@@ -353,6 +354,11 @@ BeforeAll {
         }
     }
 
+    function Set-PipelineStartFails($Fixture)
+    {
+        Set-Response $Fixture 'pipelinepost' '' -ExitCode 1 -Stderr 'pipeline could not be created';
+    }
+
     function Get-WriteCalls($Fixture, [string]$Pattern = 'mr update*')
     {
         $log = Join-Path $Fixture.Responses 'calls.log';
@@ -672,10 +678,10 @@ Describe 'Watch-PlanRequest' {
         It 'carries the action in the next event and an empty list in the one after' {
             $f = New-Fixture -Forge gitlab;
             Set-GitLab $f (New-MergeRequest -Draft $true);
-            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+            Set-Response $f 'mr' (New-MergeRequest -Draft $true) -Call 1;
+            Set-Response $f 'mr' (New-MergeRequest -Draft $true -Conflicts $true) -Call 2;
 
-            Set-GitLab $f (New-MergeRequest -Draft $true -Conflicts $true);
-            $conflict = Invoke-Watch $f;
+            $conflict = Invoke-Watch $f @('-UntilEvent', '-IntervalSeconds', '0.1');
             Get-EventNames $conflict | Should -Be @('conflict');
             @($conflict.Events[0].Actions) | Should -Be @('marked merge request !12 ready');
             $conflict.Events[0].Error | Should -BeNullOrEmpty;
@@ -686,13 +692,34 @@ Describe 'Watch-PlanRequest' {
             @($again.Events[0].Actions) | Should -HaveCount 0;
         }
 
+        It 'carries the action in the none event of -Once and then an empty list' {
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -Draft $true);
+
+            $first = Invoke-Watch $f;
+            Get-EventNames $first | Should -Be @('none');
+            @($first.Events[0].Actions) | Should -Be @('marked merge request !12 ready');
+
+            $second = Invoke-Watch $f;
+            Get-EventNames $second | Should -Be @('none');
+            @($second.Events[0].Actions) | Should -HaveCount 0;
+        }
+
+        It 'reports the exit code as Error when a failed write prints nothing' {
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -Draft $true);
+            Set-Response $f 'mrupdate' '' -ExitCode 3;
+
+            (Invoke-Watch $f).Events[0].Error | Should -Be 'exit code 3';
+        }
+
         It 'carries the action in a later merged event' {
             $f = New-Fixture -Forge gitlab;
             Set-GitLab $f (New-MergeRequest -Draft $true);
-            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+            Set-Response $f 'mr' (New-MergeRequest -Draft $true) -Call 1;
+            Set-Response $f 'mr' (New-MergeRequest -State merged) -Call 2;
 
-            Set-GitLab $f (New-MergeRequest -State merged);
-            $merged = Invoke-Watch $f;
+            $merged = Invoke-Watch $f @('-IntervalSeconds', '0.1');
 
             Get-EventNames $merged | Should -Be @('merged');
             @($merged.Events[0].Actions) | Should -Be @('marked merge request !12 ready');
@@ -777,6 +804,7 @@ Describe 'Watch-PlanRequest' {
             {
                 $f = New-Fixture -Forge $forge;
                 if ($forge -eq 'github') { Set-GitHub $f (New-PullRequest) } else { Set-GitLab $f (New-MergeRequest) }
+                if ($forge -eq 'gitlab') { Set-PipelineStartFails $f }
 
                 $result = Invoke-Watch $f -Extra @('-Once', '-PipelineGraceSeconds', '0');
 
@@ -789,6 +817,7 @@ Describe 'Watch-PlanRequest' {
         It 'prints no-pipeline once the recorded wait is old enough' {
             $f = New-Fixture -Forge gitlab;
             Set-GitLab $f (New-MergeRequest -Sha 'bbb222');
+            Set-PipelineStartFails $f;
             Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
 
             $state = Get-Content -Raw -LiteralPath $f.StatePath | ConvertFrom-Json;
@@ -804,6 +833,7 @@ Describe 'Watch-PlanRequest' {
                 $f = New-Fixture -Forge $forge;
                 $grace = @('-Once', '-PipelineGraceSeconds', '0');
                 if ($forge -eq 'github') { Set-GitHub $f (New-PullRequest -Sha 'one') } else { Set-GitLab $f (New-MergeRequest -Sha 'one') }
+                if ($forge -eq 'gitlab') { Set-PipelineStartFails $f }
                 Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('no-pipeline');
 
                 if ($forge -eq 'github') { Set-GitHub $f (New-PullRequest -Sha 'two') } else { Set-GitLab $f (New-MergeRequest -Sha 'two') }
@@ -822,6 +852,16 @@ Describe 'Watch-PlanRequest' {
             Set-GitLab $f (New-MergeRequest -Draft $true);
             Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('none');
             Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('none');
+            Get-WriteCalls $f 'api --method POST*' | Should -HaveCount 0;
+        }
+
+        It 'posts no pipeline while a GitLab draft could not be marked ready' {
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -Draft $true);
+            Set-Response $f 'mrupdate' '' -ExitCode 1 -Stderr 'nope';
+
+            Get-EventNames (Invoke-Watch $f -Extra @('-Once', '-PipelineGraceSeconds', '0')) | Should -Be @('draft');
+            Get-WriteCalls $f 'api --method POST*' | Should -HaveCount 0;
         }
 
         It 'starts the grace over for a head once the draft is ready' {
@@ -843,11 +883,74 @@ Describe 'Watch-PlanRequest' {
             $f = New-Fixture -Forge gitlab;
             Set-GitLab $f (New-MergeRequest -Conflicts $true);
             Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('conflict');
+            Get-WriteCalls $f 'api --method POST*' | Should -HaveCount 0;
+        }
+
+        It 'starts a GitLab pipeline once per head past the grace and prints no event' {
+            $f = New-Fixture -Forge gitlab;
+            $grace = @('-Once', '-PipelineGraceSeconds', '0');
+            Set-GitLab $f (New-MergeRequest -Sha 'one');
+
+            Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('none');
+            Get-WriteCalls $f 'api --method POST*' | Should -Be @('api --method POST projects/345/merge_requests/12/pipelines');
+            Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('none');
+            Get-WriteCalls $f 'api --method POST*' | Should -HaveCount 1;
+
+            Set-GitLab $f (New-MergeRequest -Sha 'two');
+            Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('none');
+            Get-WriteCalls $f 'api --method POST*' | Should -HaveCount 2;
+        }
+
+        It 'posts nothing inside the grace' {
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest);
+
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+            Get-WriteCalls $f 'api --method POST*' | Should -HaveCount 0;
+        }
+
+        It 'prints no-pipeline with Error when starting a GitLab pipeline fails, once' {
+            $f = New-Fixture -Forge gitlab;
+            $grace = @('-Once', '-PipelineGraceSeconds', '0');
+            Set-GitLab $f (New-MergeRequest);
+            Set-PipelineStartFails $f;
+
+            $result = Invoke-Watch $f -Extra $grace;
+
+            Get-EventNames $result | Should -Be @('no-pipeline');
+            $result.Events[0].Error | Should -Be 'pipeline could not be created';
+            Get-EventNames (Invoke-Watch $f -Extra $grace) | Should -Be @('none');
+            Get-WriteCalls $f 'api --method POST*' | Should -HaveCount 1;
+        }
+
+        It 'makes no write call and prints no-pipeline with Error null on GitHub' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest);
+
+            $result = Invoke-Watch $f -Extra @('-Once', '-PipelineGraceSeconds', '0');
+
+            Get-EventNames $result | Should -Be @('no-pipeline');
+            $result.Events[0].Error | Should -BeNullOrEmpty;
+            @($result.Events[0].Actions) | Should -HaveCount 0;
+            Get-WriteCalls $f '*' | Where-Object { $_ -notlike 'pr view*' -and $_ -notlike 'repo view*' -and $_ -notlike 'api graphql*' } | Should -HaveCount 0;
+        }
+
+        It 'carries the started pipeline in the next event Actions' {
+            $f = New-Fixture -Forge gitlab;
+            Set-GitLab $f (New-MergeRequest -Sha 'one');
+            Set-Response $f 'mr' (New-MergeRequest -Sha 'one') -Call 1;
+            Set-Response $f 'mr' (New-MergeRequest -Sha 'one' -Conflicts $true) -Call 2;
+
+            $next = Invoke-Watch $f @('-UntilEvent', '-IntervalSeconds', '0.1', '-PipelineGraceSeconds', '0');
+
+            Get-EventNames $next | Should -Be @('conflict');
+            @($next.Events[0].Actions) | Should -Be @('started a pipeline for one');
         }
 
         It 'treats a GitLab pipeline for another sha as none' {
             $f = New-Fixture -Forge gitlab;
             Set-GitLab $f (New-MergeRequest -Sha 'new' -Pipeline @{ id = 9; status = 'failed'; sha = 'old'; ref = 'feature/login' });
+            Set-PipelineStartFails $f;
 
             $result = Invoke-Watch $f -Extra @('-Once', '-PipelineGraceSeconds', '0');
 
@@ -860,6 +963,7 @@ Describe 'Watch-PlanRequest' {
         It 'treats a GitLab pipeline for another sha without a ref as none and makes no commit call' {
             $f = New-Fixture -Forge gitlab;
             Set-GitLab $f (New-MergeRequest -Sha 'new' -Pipeline @{ id = 9; status = 'failed'; sha = 'old' });
+            Set-PipelineStartFails $f;
 
             $result = Invoke-Watch $f -Extra @('-Once', '-PipelineGraceSeconds', '0');
 
@@ -873,6 +977,7 @@ Describe 'Watch-PlanRequest' {
             {
                 $f = New-Fixture -Forge gitlab;
                 Set-GitLab $f (New-MergeRequest -Sha 'head' -Pipeline @{ id = 9; status = $status; sha = 'head' });
+                Set-PipelineStartFails $f;
 
                 Get-EventNames (Invoke-Watch $f -Extra @('-Once', '-PipelineGraceSeconds', '0')) | Should -Be @('no-pipeline');
             }
@@ -889,6 +994,7 @@ Describe 'Watch-PlanRequest' {
             $f = New-Fixture -Forge gitlab;
             $discussions = @(@{ id = 'd1'; notes = @(@{ id = 1; body = 'x'; system = $false; author = @{ username = 'a' } }) });
             Set-GitLab $f (New-MergeRequest) -Discussions $discussions;
+            Set-PipelineStartFails $f;
 
             Get-EventNames (Invoke-Watch $f -Extra @('-Once', '-PipelineGraceSeconds', '0')) | Should -Be @('no-pipeline', 'comments');
         }
@@ -1213,6 +1319,7 @@ Describe 'Watch-PlanRequest' {
             $pipeline = @{ id = 558; status = 'failed'; sha = 'merge1'; ref = 'refs/merge-requests/12/merge' };
             $stale = @{ id = 'merge1'; parent_ids = @('target1', 'old999') };
             Set-GitLab $f (New-MergeRequest -Pipeline $pipeline) -Commit $stale;
+            Set-PipelineStartFails $f;
 
             $result = Invoke-Watch $f -Extra $script:Grace;
 
@@ -1254,6 +1361,7 @@ Describe 'Watch-PlanRequest' {
             $f = New-Fixture -Forge gitlab;
             $pipeline = @{ id = 561; status = 'failed'; sha = 'merge1'; ref = 'refs/merge-requests/99/merge' };
             Set-GitLab $f (New-MergeRequest -Pipeline $pipeline) -Commit $script:MergeCommit;
+            Set-PipelineStartFails $f;
 
             $result = Invoke-Watch $f -Extra $script:Grace;
 
