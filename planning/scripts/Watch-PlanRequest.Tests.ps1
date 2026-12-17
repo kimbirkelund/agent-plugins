@@ -1279,6 +1279,7 @@ Describe 'Watch-PlanRequest' {
         BeforeAll {
             $script:Grace = @('-Once', '-PipelineGraceSeconds', '0');
             $script:MergeCommit = @{ id = 'merge1'; parent_ids = @('target1', 'bbb222') };
+            $script:RebasedCommit = @{ id = 'merge1'; parent_ids = @('target1', 'rebased1') };
         }
 
         It 'prints pipeline-failed for a failed pipeline on the merge ref of the head' {
@@ -1369,6 +1370,63 @@ Describe 'Watch-PlanRequest' {
             $result = Invoke-Watch $f -Extra $script:Grace;
 
             Get-EventNames $result | Should -Be @('no-pipeline');
+            Get-CommitsCalls $f | Should -BeNullOrEmpty;
+        }
+
+        It 'counts a running pipeline on the train ref as the pipeline without reading its commit' {
+            $f = New-Fixture -Forge gitlab;
+            $pipeline = @{ id = 562; status = 'running'; sha = 'merge1'; ref = 'refs/merge-requests/12/train' };
+            Set-GitLab $f (New-MergeRequest -Pipeline $pipeline) -Commit $script:RebasedCommit;
+
+            $result = Invoke-Watch $f -Extra $script:Grace;
+
+            Get-EventNames $result | Should -Be @('none');
+            Get-WriteCalls $f 'api --method POST*' | Should -BeNullOrEmpty;
+            Get-CommitsCalls $f | Should -BeNullOrEmpty;
+        }
+
+        It 'counts a pending pipeline on the train ref as the pipeline without reading its commit' {
+            $f = New-Fixture -Forge gitlab;
+            $pipeline = @{ id = 563; status = 'pending'; sha = 'merge1'; ref = 'refs/merge-requests/12/train' };
+            Set-GitLab $f (New-MergeRequest -Pipeline $pipeline) -Commit $script:RebasedCommit;
+
+            $result = Invoke-Watch $f -Extra $script:Grace;
+
+            Get-EventNames $result | Should -Be @('none');
+            Get-WriteCalls $f 'api --method POST*' | Should -BeNullOrEmpty;
+            Get-CommitsCalls $f | Should -BeNullOrEmpty;
+        }
+
+        It 'applies the parents rule to a failed pipeline on the train ref' {
+            $f = New-Fixture -Forge gitlab;
+            $pipeline = @{ id = 564; status = 'failed'; sha = 'merge1'; ref = 'refs/merge-requests/12/train' };
+            Set-GitLab $f (New-MergeRequest -Pipeline $pipeline) -Commit $script:RebasedCommit;
+            Set-PipelineStartFails $f;
+
+            $result = Invoke-Watch $f -Extra $script:Grace;
+
+            Get-EventNames $result | Should -Be @('no-pipeline');
+            @(Get-CommitsCalls $f).Count | Should -Be 1;
+        }
+
+        It 'applies the parents rule to a running pipeline on the merge ref' {
+            $f = New-Fixture -Forge gitlab;
+            $pipeline = @{ id = 565; status = 'running'; sha = 'merge1'; ref = 'refs/merge-requests/12/merge' };
+            Set-GitLab $f (New-MergeRequest -Pipeline $pipeline) -Commit $script:RebasedCommit;
+
+            Invoke-Watch $f -Extra $script:Grace | Out-Null;
+
+            @(Get-WriteCalls $f 'api --method POST*').Count | Should -Be 1;
+        }
+
+        It 'ignores a running pipeline on the train ref of another merge request' {
+            $f = New-Fixture -Forge gitlab;
+            $pipeline = @{ id = 566; status = 'running'; sha = 'merge1'; ref = 'refs/merge-requests/99/train' };
+            Set-GitLab $f (New-MergeRequest -Pipeline $pipeline) -Commit $script:RebasedCommit;
+
+            Invoke-Watch $f -Extra $script:Grace | Out-Null;
+
+            @(Get-WriteCalls $f 'api --method POST*').Count | Should -Be 1;
             Get-CommitsCalls $f | Should -BeNullOrEmpty;
         }
     }
