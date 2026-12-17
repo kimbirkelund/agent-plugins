@@ -378,14 +378,21 @@ function Get-GitLabSnapshot
     # head_pipeline can still be the previous commit's pipeline right after a push, so a
     # pipeline is the head's only when its sha is the head sha, or when it runs on the
     # merge or train ref of this request and the parents of its temporary merge commit
-    # include the head sha. Any other pipeline for another sha is no pipeline of this head.
+    # include the head sha. A pipeline on the train ref of this request that has not
+    # finished is the head's without that check: a push removes the request from the train
+    # and cancels its train pipeline, and under rebase_merge the parents of the train
+    # commit never include the head sha. Any other pipeline for another sha is no pipeline
+    # of this head.
     $headPipeline = Get-Prop $mr 'head_pipeline';
     $pipelineSha = Get-Prop $headPipeline 'sha';
     if ($null -ne $pipelineSha -and "$pipelineSha" -cne "$($mr.sha)")
     {
         $pipelineRef = "$(Get-Prop $headPipeline 'ref')";
-        $isMergedResults = $pipelineRef -ceq "refs/merge-requests/$($mr.iid)/merge" -or $pipelineRef -ceq "refs/merge-requests/$($mr.iid)/train";
-        if ($isMergedResults)
+        $isTrainRef = $pipelineRef -ceq "refs/merge-requests/$($mr.iid)/train";
+        $isMergedResults = $isTrainRef -or $pipelineRef -ceq "refs/merge-requests/$($mr.iid)/merge";
+        $isFinished = "$($headPipeline.status)".ToLowerInvariant() -in 'success', 'failed', 'canceled', 'skipped';
+        $isRunningTrain = $isTrainRef -and -not $isFinished;
+        if ($isMergedResults -and -not $isRunningTrain)
         {
             if (-not $script:CommitParents.ContainsKey("$pipelineSha"))
             {
@@ -394,7 +401,7 @@ function Get-GitLabSnapshot
             }
             if ($script:CommitParents["$pipelineSha"] -cnotcontains "$($mr.sha)") { $headPipeline = $null }
         }
-        else { $headPipeline = $null }
+        elseif (-not $isRunningTrain) { $headPipeline = $null }
     }
     $pipelineState = if ($null -eq $headPipeline) { 'none' }
     else
