@@ -27,7 +27,8 @@
                        -PipelineGraceSeconds, counted from the first poll that saw it
                        while the request was neither a draft nor conflicted; once per head
                        sha. A GitLab pipeline for another sha counts as no pipeline, unless
-                       it is a merged-results or merge-train pipeline built from the head.
+                       it is a merged-results or merge-train pipeline built from the head,
+                       or a merge-train pipeline of the request that is still running.
                        On GitLab the script starts a merge request pipeline itself and
                        prints nothing, so the event means that failed (Error is set); on
                        GitHub it is printed with Error null
@@ -62,7 +63,8 @@
     `glab api` alone: the newest merge request whose source branch is -Branch, that
     request, its failed pipeline jobs, its discussions (`--paginate`, every page), the
     project and, for a merged-results or merge-train pipeline, that pipeline's merge commit
-    (once per sha), whose parents show the head it was built from. On GitHub the pipeline id is the head sha, since checks have no id of their
+    (once per sha), whose parents show the head it was built from; the merge commit is not
+    read for a merge-train pipeline of the request that is still running. On GitHub the pipeline id is the head sha, since checks have no id of their
     own.
 
     The script reads the forge and makes two writes, both on GitLab only: it marks a draft
