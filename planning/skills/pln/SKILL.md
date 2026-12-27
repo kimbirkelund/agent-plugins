@@ -40,7 +40,9 @@ then hold planning mode until the user runs `/impl`.
    split, propose the parts in your reply before writing, and write one plan per
    part the user accepts. This includes merging into an existing plan — when
    what you are about to fold in makes that plan two pieces, propose carving it
-   in two rather than growing it, and let the user decide.
+   in two rather than growing it, and let the user decide. When the accepted
+   parts have an order between them, number those plans in that order — see
+   _Numbering a dependent series_.
 8. **Decide `Team:`, `Parallel:`, `Checkpoints:` and `Verify:`**, then write or
    merge, with the diagrams in the same write. Set `Status: PLANNING` and take
    `Updated:` from `date +%F` — run it, never write the date from memory.
@@ -299,6 +301,9 @@ written. Notation, scope and the change markers are in
 
 ## Template
 
+The heading is `# Plan <n>: <short title>` for a plan in a dependent series, and
+`# Plan: <short title>` otherwise — see _Numbering a dependent series_.
+
 ```markdown
 # Plan: <short title>
 
@@ -345,6 +350,21 @@ depend on it. Each step names the files it touches, which is what makes
 What is still undecided, and who or what resolves it. `/impl` refuses while
 anything stands here, so an entry is a blocker, not a note.
 ```
+
+## Numbering a dependent series
+
+Only plans that depend on each other get a number, so a series has at least two
+plans. Number them from 1, in the order they must be implemented. A part of the
+same split that depends on nothing, and that nothing depends on, stays
+unnumbered.
+
+The number is for the human reader only. It goes in the heading and nowhere
+else: no header field, no file-name change, no "of N". Pass the bare title,
+without the number, as `-Title`.
+
+Write the number when you create the series, and preserve it on every later
+revision, through `IMPLEMENTING` and `DONE`. Never renumber on your own;
+renumber only when the user redraws the series.
 
 ## The header block
 

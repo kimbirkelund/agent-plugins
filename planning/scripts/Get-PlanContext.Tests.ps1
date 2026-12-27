@@ -98,11 +98,12 @@ BeforeAll {
 
     function New-PlanFile
     {
-        param($Fixture, [string]$Name, [string]$Status = 'PLANNING', [string]$Branch, [string]$StacksOn, [string]$Title = 'a plan', [string]$Updated = '2026-09-01', [string[]]$Issue = @(), [switch]$WrapIssue, [switch]$ListForm)
+        param($Fixture, [string]$Name, [string]$Status = 'PLANNING', [string]$Branch, [string]$StacksOn, [string]$Title = 'a plan', [string]$Updated = '2026-09-01', [string[]]$Issue = @(), [switch]$WrapIssue, [switch]$ListForm, [int]$Number)
 
         New-Item -ItemType Directory -Path $Fixture.PlanDir -Force | Out-Null;
         $m = if ($ListForm) { '- ' } else { '' };
-        $lines = @("# Plan: $Title", '', "${m}Status: $Status");
+        $heading = if ($Number) { "# Plan ${Number}: $Title" } else { "# Plan: $Title" };
+        $lines = @($heading, '', "${m}Status: $Status");
         # An empty -Updated writes no Updated: line at all, so a test can cover a plan that
         # never got one.
         if ($Updated) { $lines += "${m}Updated: $Updated" }
@@ -234,6 +235,34 @@ Describe 'Get-PlanContext' {
             $list.Branch | Should -Be $bare.Branch;
             $list.Updated | Should -Be $bare.Updated;
             $list.Title | Should -Be $bare.Title;
+        }
+    }
+
+    Context 'numbered headings' {
+
+        It 'yields the bare title of a numbered plan' {
+            $f = New-Fixture;
+            New-PlanFile $f -Name '2026-09-01-second.md' -Title 'Do something' -Number 2;
+
+            @((Invoke-Context $f).Candidates)[0].Title | Should -Be 'Do something';
+        }
+
+        It 'selects a numbered plan by a substring of its title' {
+            $f = New-Fixture;
+            New-PlanFile $f -Name '2026-09-01-first.md' -Title 'something else';
+            New-PlanFile $f -Name '2026-09-02-second.md' -Title 'Do something' -Number 2;
+
+            $context = Invoke-Context $f @{ Plan = 'do some' };
+
+            $context.PlanMatch | Should -Be 'selected';
+            Split-Path $context.PlanPath -Leaf | Should -Be '2026-09-02-second.md';
+        }
+
+        It 'yields the title of an unnumbered plan' {
+            $f = New-Fixture;
+            New-PlanFile $f -Name '2026-09-01-plain.md' -Title 'Do something';
+
+            @((Invoke-Context $f).Candidates)[0].Title | Should -Be 'Do something';
         }
     }
 
