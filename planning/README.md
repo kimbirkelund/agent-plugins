@@ -94,7 +94,9 @@ event. The exit is the only thing that wakes the session. Unless an event ends
 the watch, `/fnsh` starts the watch again, then handles the events in the order
 printed. What was already emitted is kept in `fnsh-state.json` in the worktree's
 git directory, so a restarted watch repeats nothing. A job that fails again
-after a re-run gives no new event, on either forge.
+after a re-run gives no new event, on either forge; the exception is the watch
+script's own re-run of jobs no runner picked up (below), which reports a re-run
+command that fails.
 
 - **A draft** (GitLab only; GitHub runs its checks on a draft) is marked ready
   by the watch script itself, since a project's pipeline rules may skip a draft.
@@ -120,6 +122,24 @@ after a re-run gives no new event, on either forge.
   the job was retried, a suggestion for investigating the flake and, after a
   retry, a reminder that a repeat failure will not be reported, so the job is
   worth a look.
+- **A job no runner picked up** (GitHub only) is not classified, and neither is
+  an aggregate job: one that failed in the same workflow run and started at or
+  after the time that job ended, such as a gate job that sums up the others.
+  Every other failed job is a real failure. Without a real failure, the watch
+  script re-runs the jobs no runner picked up, and the aggregate jobs with them,
+  and prints no event, with no limit: the re-runs end when the job gets a
+  runner, the head commit changes, the request is merged or closed, or a re-run
+  command fails. With a real failure, or when the command fails,
+  `pipeline-failed` is printed at once, and the script then re-runs nothing more
+  for that head commit. Beside a real failure, `/fnsh` may retry the job as it
+  would a flaky one, but only when it retries no other job of the same workflow
+  run in that event. The run summary lists the script's re-runs and, for each
+  such job in a `pipeline-failed`, its name and URL, how often it was re-run,
+  whether it was retried, and that runner capacity, not the branch, is the
+  cause. An aggregate job gets no item of its own and is never retried by
+  itself. An independent job that started after the starved one ended and failed
+  for its own reasons is taken for aggregate, so its failure is reported only
+  once no job in its run starves.
 - **Each review comment** gets a verdict with a reason: `required`,
   `correct-outside-plan`, `unclear` or `wrong`. Only `required` comments are
   fixed and pushed the same way. Every verdict goes to you in the session. On
@@ -152,8 +172,9 @@ after a re-run gives no new event, on either forge.
 
 Each fix gets at most two rounds. `/fnsh` never writes to a plan, never squashes
 the `fixup!` commits, and writes nothing to the forge except `git push`, the
-retry of a job judged flaky and a GitLab draft note replying to a comment it
-fixed, which it never publishes. Posting comments, resolving threads, approving,
+retry of a job judged flaky or of a job no runner picked up, the watch script's
+re-run of such jobs and a GitLab draft note replying to a comment it fixed,
+which it never publishes. Posting comments, resolving threads, approving,
 merging and closing stay forbidden. The watch script alone marks a GitLab draft
 merge request ready and starts a GitLab pipeline for a head that has none, and
 every such write is an item in the run summary. While the run is active, every

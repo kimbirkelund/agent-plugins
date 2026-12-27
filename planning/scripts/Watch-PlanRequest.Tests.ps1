@@ -12,6 +12,9 @@ BeforeAll {
             @{ Pattern = 'pr view*'; Key = 'pr' }
             @{ Pattern = 'api graphql*'; Key = 'threads' }
             @{ Pattern = 'repo view*'; Key = 'repo' }
+            @{ Pattern = 'api repos/{owner}/{repo}/check-runs/*/annotations'; Key = 'annotations' }
+            @{ Pattern = 'run rerun*'; Key = 'rerun' }
+            @{ Pattern = 'run view*'; Key = 'runview' }
         )
         glab = @(
             @{ Pattern = 'api --method POST*'; Key = 'pipelinepost' }
@@ -366,6 +369,29 @@ BeforeAll {
         return @(Get-Content -LiteralPath $log | Where-Object { $_ -like $Pattern });
     }
 
+    function Set-RerunFails($Fixture)
+    {
+        Set-Response $Fixture 'rerun' '' -ExitCode 1 -Stderr 'run cannot be rerun';
+    }
+
+    function New-CheckRun([string]$Conclusion = 'CANCELLED', [string]$Url = 'https://github.com/group/widget/actions/runs/1/job/11', [string]$Name = 'test', [string]$StartedAt = '2026-01-01T10:00:00Z', [string]$CompletedAt = '2026-01-01T10:15:00Z')
+    {
+        return @{ __typename = 'CheckRun'; name = $Name; status = 'COMPLETED'; conclusion = $Conclusion; detailsUrl = $Url; startedAt = $StartedAt; completedAt = $CompletedAt };
+    }
+
+    # A failed job that started once the job of New-CheckRun had completed, unless told
+    # otherwise.
+    function New-GateRun([string]$StartedAt = '2026-01-01T10:15:05Z', [string]$Url = 'https://github.com/group/widget/actions/runs/1/job/12')
+    {
+        return New-CheckRun -Name 'gate' -Conclusion FAILURE -Url $Url -StartedAt $StartedAt -CompletedAt '2026-01-01T10:16:00Z';
+    }
+
+    function Set-Annotations($Fixture, [string]$Message = 'The job was not acquired by Runner of type hosted even after multiple attempts', [int]$ExitCode = 0, [string]$Stderr)
+    {
+        $annotations = ConvertTo-Json -InputObject @(@{ annotation_level = 'failure'; message = $Message });
+        Set-Response $Fixture 'annotations' $annotations -ExitCode $ExitCode -Stderr $Stderr;
+    }
+
     function Get-EventNames($Result)
     {
         return @($Result.Events | ForEach-Object { $_.Event });
@@ -504,6 +530,460 @@ Describe 'Watch-PlanRequest' {
             $comments[2].Url | Should -Be 'https://github.com/group/widget/pull/7#discussion_r901';
             foreach ($comment in $comments) { $comment.PSObject.Properties.Name | Should -Contain 'DiscussionId'; $comment.DiscussionId | Should -BeNullOrEmpty }
             Get-Content -LiteralPath (Join-Path $f.Responses 'calls.log') | Where-Object { $_ -like 'api graphql*' } | Should -BeLike '*owner=group*name=widget*number=7*';
+        }
+    }
+
+    Context 'GitHub jobs that no runner picked up' {
+
+        It 'marks a cancelled job with the annotation as NoRunner' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun));
+            Set-Annotations $f;
+            Set-RerunFails $f;
+
+            $result = Invoke-Watch $f;
+
+            Get-EventNames $result | Should -Be @('pipeline-failed');
+            $job = $result.Events[0].Pipeline.FailedJobs[0];
+            $job.NoRunner | Should -BeTrue;
+            $job.Reruns | Should -Be 0;
+            Get-WriteCalls $f 'api repos*' | Should -Be 'api repos/{owner}/{repo}/check-runs/11/annotations';
+        }
+
+        It 'ignores casing and surrounding space in the annotation message' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun));
+            Set-Annotations $f '  THE JOB WAS NOT ACQUIRED BY RUNNER OF TYPE HOSTED EVEN AFTER MULTIPLE ATTEMPTS ';
+            Set-RerunFails $f;
+
+            (Invoke-Watch $f).Events[0].Pipeline.FailedJobs[0].NoRunner | Should -BeTrue;
+        }
+
+        It 'leaves NoRunner false for a cancelled job with another annotation' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun));
+            Set-Annotations $f 'The job was not acquired by Runner of type self-hosted even after multiple attempts';
+
+            $job = (Invoke-Watch $f).Events[0].Pipeline.FailedJobs[0];
+
+            $job.NoRunner | Should -BeFalse;
+            $job.Reruns | Should -Be 0;
+        }
+
+        It 'leaves NoRunner false for a failed job and reads no annotations' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun -Conclusion FAILURE));
+            Set-Annotations $f;
+
+            $job = (Invoke-Watch $f).Events[0].Pipeline.FailedJobs[0];
+
+            $job.NoRunner | Should -BeFalse;
+            $job.Reruns | Should -Be 0;
+            Get-WriteCalls $f 'api repos*' | Should -BeNullOrEmpty;
+        }
+
+        It 'leaves NoRunner false for a job without an id and reads no annotations' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun -Url 'https://ci.example.com/5'));
+            Set-Annotations $f;
+
+            $job = (Invoke-Watch $f).Events[0].Pipeline.FailedJobs[0];
+
+            $job.NoRunner | Should -BeFalse;
+            $job.Reruns | Should -Be 0;
+            Get-WriteCalls $f 'api repos*' | Should -BeNullOrEmpty;
+        }
+
+        It 'leaves NoRunner false when the annotations cannot be read' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun));
+            Set-Annotations $f -ExitCode 1 -Stderr 'HTTP 502';
+
+            $result = Invoke-Watch $f;
+
+            $result.ExitCode | Should -Be 0;
+            Get-EventNames $result | Should -Be @('pipeline-failed');
+            $result.Events[0].Pipeline.FailedJobs[0].NoRunner | Should -BeFalse;
+        }
+
+        It 'reads no annotations for a head sha whose failure was already printed' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun));
+            Set-Annotations $f 'some other message';
+
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('pipeline-failed');
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+
+            @(Get-WriteCalls $f 'api repos*').Count | Should -Be 1;
+        }
+
+        It 're-runs a starved job and prints no pipeline event' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun));
+            Set-Annotations $f;
+
+            $result = Invoke-Watch $f;
+
+            Get-EventNames $result | Should -Be @('none');
+            Get-WriteCalls $f 'run rerun*' | Should -Be 'run rerun 1 --failed';
+            @($result.Events[0].Actions) | Should -Be "re-ran job 'test' of aaa111, which no runner picked up (1 re-run(s) so far): https://github.com/group/widget/actions/runs/1/job/11";
+            @((Get-Content -Raw -LiteralPath $f.StatePath | ConvertFrom-Json).Pipelines).Count | Should -Be 0;
+        }
+
+        It 'makes one re-run for two starved jobs of one run' {
+            $f = New-Fixture -Forge github;
+            $checks = @(
+                New-CheckRun
+                New-CheckRun -Name 'build' -Url 'https://github.com/group/widget/actions/runs/1/job/12'
+            );
+            Set-GitHub $f (New-PullRequest -Checks $checks);
+            Set-Annotations $f;
+
+            $result = Invoke-Watch $f;
+
+            Get-WriteCalls $f 'run rerun*' | Should -Be 'run rerun 1 --failed';
+            @($result.Events[0].Actions).Count | Should -Be 2;
+        }
+
+        It 'makes one re-run for each run with a starved job' {
+            $f = New-Fixture -Forge github;
+            $checks = @(
+                New-CheckRun
+                New-CheckRun -Name 'build' -Url 'https://github.com/group/widget/actions/runs/2/job/12'
+            );
+            Set-GitHub $f (New-PullRequest -Checks $checks);
+            Set-Annotations $f;
+
+            Invoke-Watch $f | Out-Null;
+
+            Get-WriteCalls $f 'run rerun*' | Sort-Object | Should -Be @('run rerun 1 --failed', 'run rerun 2 --failed');
+        }
+
+        It 're-runs a job each of five times it starves and keeps one sentence for it' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -State MERGED);
+            foreach ($call in 1..5)
+            {
+                $url = "https://github.com/group/widget/actions/runs/1/job/$call";
+                Set-Response $f 'pr' (New-PullRequest -Checks (New-CheckRun -Url $url)) -Call $call;
+            }
+            Set-Annotations $f;
+
+            $result = Invoke-Watch $f @('-UntilEvent', '-IntervalSeconds', '0');
+
+            Get-EventNames $result | Should -Be @('merged');
+            @(Get-WriteCalls $f 'run rerun*').Count | Should -Be 5;
+            @($result.Events[0].Actions) | Should -Be "re-ran job 'test' of aaa111, which no runner picked up (5 re-run(s) so far): https://github.com/group/widget/actions/runs/1/job/5";
+        }
+
+        It 're-runs nothing when another job failed too' {
+            $f = New-Fixture -Forge github;
+            $checks = @(
+                New-CheckRun
+                New-CheckRun -Name 'lint' -Conclusion FAILURE -Url 'https://github.com/group/widget/actions/runs/1/job/12' -CompletedAt '2026-01-01T10:01:00Z'
+            );
+            Set-GitHub $f (New-PullRequest -Checks $checks);
+            Set-Annotations $f;
+
+            $result = Invoke-Watch $f;
+
+            Get-EventNames $result | Should -Be @('pipeline-failed');
+            $result.Events[0].Pipeline.FailedJobs[0].NoRunner | Should -BeTrue;
+            Get-WriteCalls $f 'run rerun*' | Should -BeNullOrEmpty;
+        }
+
+        It 'gives the re-run count of each job in a mixed set' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun));
+            Set-Annotations $f;
+            Invoke-Watch $f | Out-Null;
+            $checks = @(
+                New-CheckRun
+                New-CheckRun -Name 'lint' -Conclusion FAILURE -Url 'https://github.com/group/widget/actions/runs/1/job/12' -CompletedAt '2026-01-01T10:01:00Z'
+            );
+            Set-GitHub $f (New-PullRequest -Checks $checks);
+
+            $result = Invoke-Watch $f;
+
+            Get-EventNames $result | Should -Be @('pipeline-failed');
+            $result.Events[0].Pipeline.FailedJobs[0].Reruns | Should -Be 1;
+            $result.Events[0].Pipeline.FailedJobs[1].Reruns | Should -Be 0;
+        }
+
+        It 'prints pipeline-failed when one of two re-runs fails' {
+            $f = New-Fixture -Forge github;
+            $checks = @(
+                New-CheckRun
+                New-CheckRun -Name 'build' -Url 'https://github.com/group/widget/actions/runs/2/job/12'
+            );
+            Set-GitHub $f (New-PullRequest -Checks $checks);
+            Set-Annotations $f;
+            Set-Response $f 'rerun' '' -Call 2 -ExitCode 1 -Stderr 'run cannot be rerun';
+
+            $result = Invoke-Watch $f;
+
+            Get-EventNames $result | Should -Be @('pipeline-failed');
+            @($result.Events[0].Actions) | Should -Be @(
+                "re-ran job 'test' of aaa111, which no runner picked up (1 re-run(s) so far): https://github.com/group/widget/actions/runs/1/job/11"
+                'could not re-run the failed jobs of run 2: run cannot be rerun'
+            );
+            $result.Events[0].Pipeline.FailedJobs[0].Reruns | Should -Be 1;
+            $result.Events[0].Pipeline.FailedJobs[1].Reruns | Should -Be 0;
+        }
+
+        It 'waits for a run that is not completed before it re-runs it' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun));
+            Set-Annotations $f;
+            Set-Response $f 'runview' @{ status = 'completed' };
+            Set-Response $f 'runview' @{ status = 'in_progress' } -Call 1;
+
+            $first = Invoke-Watch $f;
+
+            Get-EventNames $first | Should -Be @('none');
+            @($first.Events[0].Actions).Count | Should -Be 0;
+            Get-WriteCalls $f 'run rerun*' | Should -BeNullOrEmpty;
+            $state = Get-Content -Raw -LiteralPath $f.StatePath | ConvertFrom-Json;
+            @($state.Pipelines).Count | Should -Be 0;
+            @($state.NoRunnerReruns.PSObject.Properties).Count | Should -Be 0;
+
+            $second = Invoke-Watch $f;
+
+            Get-WriteCalls $f 'run view*' | Should -Be @('run view 1 --json status', 'run view 1 --json status');
+            Get-WriteCalls $f 'run rerun*' | Should -Be 'run rerun 1 --failed';
+            @($second.Events[0].Actions)[0] | Should -BeLike '*(1 re-run(s) so far)*';
+        }
+
+        It 're-runs when the run status cannot be read' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun));
+            Set-Annotations $f;
+            Set-Response $f 'runview' '' -ExitCode 1 -Stderr 'HTTP 502';
+
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+
+            Get-WriteCalls $f 'run rerun*' | Should -Be 'run rerun 1 --failed';
+        }
+
+        It 're-runs a starved job beside the aggregate job it failed' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks @((New-CheckRun), (New-GateRun)));
+            Set-Annotations $f;
+
+            $result = Invoke-Watch $f;
+
+            Get-EventNames $result | Should -Be @('none');
+            Get-WriteCalls $f 'run rerun*' | Should -Be 'run rerun 1 --failed';
+            @($result.Events[0].Actions).Count | Should -Be 1;
+            @($result.Events[0].Actions)[0] | Should -BeLike "re-ran job 'test' *";
+            $counts = (Get-Content -Raw -LiteralPath $f.StatePath | ConvertFrom-Json).NoRunnerReruns;
+            @($counts.PSObject.Properties.Name) | Should -Be 'aaa111|test';
+        }
+
+        It 'keeps re-running a starved job with its aggregate job' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks @((New-CheckRun), (New-GateRun)));
+            Set-Annotations $f;
+
+            foreach ($poll in 1..3) { Get-EventNames (Invoke-Watch $f) | Should -Be @('none') }
+
+            @(Get-WriteCalls $f 'run rerun*').Count | Should -Be 3;
+        }
+
+        It 'counts a job started the moment the starved job completed as aggregate' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks @((New-CheckRun), (New-GateRun -StartedAt '2026-01-01T10:15:00Z')));
+            Set-Annotations $f;
+
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+
+            @(Get-WriteCalls $f 'run rerun*').Count | Should -Be 1;
+        }
+
+        It 'compares timestamps with offsets as instants' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks @((New-CheckRun), (New-GateRun -StartedAt '2026-01-01T11:14:00+01:00')));
+            Set-Annotations $f;
+
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('pipeline-failed');
+        }
+
+        It 'treats a failed job as real when it <Case>' -ForEach @(
+            @{ Case = 'started before the starved job completed'; StartedAt = '2026-01-01T10:14:59Z'; Run = 1 }
+            @{ Case = 'is in another run'; StartedAt = '2026-01-01T10:20:00Z'; Run = 2 }
+            @{ Case = 'has no start time'; StartedAt = ''; Run = 1 }
+            @{ Case = 'has the zero start time'; StartedAt = '0001-01-01T00:00:00Z'; Run = 1 }
+            @{ Case = 'has an unreadable start time'; StartedAt = 'soon'; Run = 1 }
+        ) {
+            $f = New-Fixture -Forge github;
+            $gate = New-GateRun -StartedAt $StartedAt -Url "https://github.com/group/widget/actions/runs/$Run/job/12";
+            Set-GitHub $f (New-PullRequest -Checks @((New-CheckRun), $gate));
+            Set-Annotations $f;
+
+            $result = Invoke-Watch $f;
+
+            Get-EventNames $result | Should -Be @('pipeline-failed');
+            $result.Events[0].Pipeline.FailedJobs[1].Aggregate | Should -BeFalse;
+            Get-WriteCalls $f 'run rerun*' | Should -BeNullOrEmpty;
+        }
+
+        It 'treats a failed job as real when the starved job has no completion time' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks @((New-CheckRun -CompletedAt ''), (New-GateRun)));
+            Set-Annotations $f;
+
+            $result = Invoke-Watch $f;
+
+            Get-EventNames $result | Should -Be @('pipeline-failed');
+            $result.Events[0].Pipeline.FailedJobs[1].Aggregate | Should -BeFalse;
+        }
+
+        It 'flags starved, aggregate and real failures and re-runs nothing' {
+            $f = New-Fixture -Forge github;
+            $lint = New-CheckRun -Name 'lint' -Conclusion FAILURE -Url 'https://github.com/group/widget/actions/runs/1/job/13' -CompletedAt '2026-01-01T10:01:00Z';
+            Set-GitHub $f (New-PullRequest -Checks @((New-CheckRun), (New-GateRun), $lint));
+            Set-Annotations $f;
+
+            $result = Invoke-Watch $f;
+
+            Get-EventNames $result | Should -Be @('pipeline-failed');
+            $jobs = @($result.Events[0].Pipeline.FailedJobs);
+            $jobs.NoRunner | Should -Be @($true, $false, $false);
+            $jobs.Aggregate | Should -Be @($false, $true, $false);
+            Get-WriteCalls $f 'run rerun*' | Should -BeNullOrEmpty;
+        }
+
+        It 'keeps the flags when the re-run fails beside an aggregate job' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks @((New-CheckRun), (New-GateRun)));
+            Set-Annotations $f;
+            Set-RerunFails $f;
+
+            $result = Invoke-Watch $f;
+
+            Get-EventNames $result | Should -Be @('pipeline-failed');
+            $jobs = @($result.Events[0].Pipeline.FailedJobs);
+            $jobs.NoRunner | Should -Be @($true, $false);
+            $jobs.Aggregate | Should -Be @($false, $true);
+        }
+
+        It 'prints a failure with no starved job anywhere as before' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-GateRun));
+
+            $result = Invoke-Watch $f;
+
+            Get-EventNames $result | Should -Be @('pipeline-failed');
+            $result.Events[0].Pipeline.FailedJobs[0].Aggregate | Should -BeFalse;
+            Get-WriteCalls $f 'run rerun*' | Should -BeNullOrEmpty;
+        }
+
+        It 'waits out the old gate failure while the re-run is in progress' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks @((New-CheckRun), (New-GateRun)));
+            Set-Annotations $f;
+            Set-Response $f 'runview' @{ status = 'completed' };
+            Set-Response $f 'runview' @{ status = 'in_progress' } -Call 2;
+            Invoke-Watch $f | Out-Null;
+            Set-GitHub $f (New-PullRequest -Checks @((New-CheckRun -Conclusion SUCCESS), (New-GateRun)));
+            $before = Get-Content -Raw -LiteralPath $f.StatePath;
+
+            $second = Invoke-Watch $f;
+
+            Get-EventNames $second | Should -Be @('none');
+            (Get-Content -Raw -LiteralPath $f.StatePath | ConvertFrom-Json).Pipelines | Should -BeNullOrEmpty;
+            ($before | ConvertFrom-Json).NoRunnerRuns | Should -Be 'aaa111|1';
+
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('pipeline-failed');
+            @(Get-WriteCalls $f 'run view*').Count | Should -Be 3;
+        }
+
+        It 'prints a failure of a re-run run when its status cannot be read' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks @((New-CheckRun), (New-GateRun)));
+            Set-Annotations $f;
+            Invoke-Watch $f | Out-Null;
+            Set-GitHub $f (New-PullRequest -Checks @((New-CheckRun -Conclusion SUCCESS), (New-GateRun)));
+            Set-Response $f 'runview' '' -ExitCode 1 -Stderr 'HTTP 502';
+
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('pipeline-failed');
+        }
+
+        It 'reads no run status for a failure in a run never re-run' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-GateRun));
+
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('pipeline-failed');
+
+            Get-WriteCalls $f 'run view*' | Should -BeNullOrEmpty;
+        }
+
+        It 'treats a failed status context beside a starved job as real' {
+            $f = New-Fixture -Forge github;
+            $context = @{ __typename = 'StatusContext'; context = 'ci/legacy'; state = 'ERROR'; targetUrl = 'https://ci.example.com/5' };
+            Set-GitHub $f (New-PullRequest -Checks @((New-CheckRun), $context));
+            Set-Annotations $f;
+
+            $result = Invoke-Watch $f;
+
+            Get-EventNames $result | Should -Be @('pipeline-failed');
+            $result.Events[0].Pipeline.FailedJobs[1].Name | Should -Be 'ci/legacy';
+            $result.Events[0].Pipeline.FailedJobs[1].Aggregate | Should -BeFalse;
+            Get-WriteCalls $f 'run rerun*' | Should -BeNullOrEmpty;
+        }
+
+        It 're-runs nothing for an annotation with another message' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun));
+            Set-Annotations $f 'The operation was canceled.';
+
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('pipeline-failed');
+            Get-WriteCalls $f 'run rerun*' | Should -BeNullOrEmpty;
+        }
+
+        It 'prints pipeline-failed with the count and the error when a re-run fails' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun));
+            Set-Annotations $f;
+            Set-Response $f 'rerun' '' -Call 2 -ExitCode 1 -Stderr 'run cannot be rerun';
+            Invoke-Watch $f | Out-Null;
+
+            $result = Invoke-Watch $f;
+
+            Get-EventNames $result | Should -Be @('pipeline-failed');
+            $job = $result.Events[0].Pipeline.FailedJobs[0];
+            $job.NoRunner | Should -BeTrue;
+            $job.Reruns | Should -Be 1;
+            @($result.Events[0].Actions) | Should -Be 'could not re-run the failed jobs of run 1: run cannot be rerun';
+
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+            @(Get-WriteCalls $f 'run rerun*').Count | Should -Be 2;
+        }
+
+        It 'counts re-runs per head sha' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun));
+            Set-Annotations $f;
+            Invoke-Watch $f | Out-Null;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun) -Sha 'ccc333');
+
+            $result = Invoke-Watch $f;
+
+            @($result.Events[0].Actions)[0] | Should -BeLike "re-ran job 'test' of ccc333, *(1 re-run(s) so far)*";
+        }
+
+        It 'takes the normal passed path once a re-run job passes' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun));
+            Set-Annotations $f;
+            Invoke-Watch $f | Out-Null;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun -Conclusion SUCCESS));
+
+            $result = Invoke-Watch $f;
+
+            Get-EventNames $result | Should -Be @('none');
+            @($result.Events[0].Actions).Count | Should -Be 0;
+            @(Get-WriteCalls $f 'run rerun*').Count | Should -Be 1;
         }
     }
 
