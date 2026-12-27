@@ -12,6 +12,7 @@ BeforeAll {
             @{ Pattern = 'pr view*'; Key = 'pr' }
             @{ Pattern = 'api graphql*'; Key = 'threads' }
             @{ Pattern = 'repo view*'; Key = 'repo' }
+            @{ Pattern = 'api repos/{owner}/{repo}/check-runs/*/annotations'; Key = 'annotations' }
         )
         glab = @(
             @{ Pattern = 'api --method POST*'; Key = 'pipelinepost' }
@@ -366,6 +367,17 @@ BeforeAll {
         return @(Get-Content -LiteralPath $log | Where-Object { $_ -like $Pattern });
     }
 
+    function New-CheckRun([string]$Conclusion = 'CANCELLED', [string]$Url = 'https://github.com/group/widget/actions/runs/1/job/11')
+    {
+        return @{ __typename = 'CheckRun'; name = 'test'; status = 'COMPLETED'; conclusion = $Conclusion; detailsUrl = $Url };
+    }
+
+    function Set-Annotations($Fixture, [string]$Message = 'The job was not acquired by Runner of type hosted even after multiple attempts', [int]$ExitCode = 0, [string]$Stderr)
+    {
+        $annotations = ConvertTo-Json -InputObject @(@{ annotation_level = 'failure'; message = $Message });
+        Set-Response $Fixture 'annotations' $annotations -ExitCode $ExitCode -Stderr $Stderr;
+    }
+
     function Get-EventNames($Result)
     {
         return @($Result.Events | ForEach-Object { $_.Event });
@@ -504,6 +516,89 @@ Describe 'Watch-PlanRequest' {
             $comments[2].Url | Should -Be 'https://github.com/group/widget/pull/7#discussion_r901';
             foreach ($comment in $comments) { $comment.PSObject.Properties.Name | Should -Contain 'DiscussionId'; $comment.DiscussionId | Should -BeNullOrEmpty }
             Get-Content -LiteralPath (Join-Path $f.Responses 'calls.log') | Where-Object { $_ -like 'api graphql*' } | Should -BeLike '*owner=group*name=widget*number=7*';
+        }
+    }
+
+    Context 'GitHub jobs that no runner picked up' {
+
+        It 'marks a cancelled job with the annotation as NoRunner' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun));
+            Set-Annotations $f;
+
+            $result = Invoke-Watch $f;
+
+            Get-EventNames $result | Should -Be @('pipeline-failed');
+            $job = $result.Events[0].Pipeline.FailedJobs[0];
+            $job.NoRunner | Should -BeTrue;
+            $job.Reruns | Should -Be 0;
+            Get-WriteCalls $f 'api repos*' | Should -Be 'api repos/{owner}/{repo}/check-runs/11/annotations';
+        }
+
+        It 'ignores casing and surrounding space in the annotation message' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun));
+            Set-Annotations $f '  THE JOB WAS NOT ACQUIRED BY RUNNER OF TYPE HOSTED EVEN AFTER MULTIPLE ATTEMPTS ';
+
+            (Invoke-Watch $f).Events[0].Pipeline.FailedJobs[0].NoRunner | Should -BeTrue;
+        }
+
+        It 'leaves NoRunner false for a cancelled job with another annotation' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun));
+            Set-Annotations $f 'The job was not acquired by Runner of type self-hosted even after multiple attempts';
+
+            $job = (Invoke-Watch $f).Events[0].Pipeline.FailedJobs[0];
+
+            $job.NoRunner | Should -BeFalse;
+            $job.Reruns | Should -Be 0;
+        }
+
+        It 'leaves NoRunner false for a failed job and reads no annotations' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun -Conclusion FAILURE));
+            Set-Annotations $f;
+
+            $job = (Invoke-Watch $f).Events[0].Pipeline.FailedJobs[0];
+
+            $job.NoRunner | Should -BeFalse;
+            $job.Reruns | Should -Be 0;
+            Get-WriteCalls $f 'api repos*' | Should -BeNullOrEmpty;
+        }
+
+        It 'leaves NoRunner false for a job without an id and reads no annotations' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun -Url 'https://ci.example.com/5'));
+            Set-Annotations $f;
+
+            $job = (Invoke-Watch $f).Events[0].Pipeline.FailedJobs[0];
+
+            $job.NoRunner | Should -BeFalse;
+            $job.Reruns | Should -Be 0;
+            Get-WriteCalls $f 'api repos*' | Should -BeNullOrEmpty;
+        }
+
+        It 'leaves NoRunner false when the annotations cannot be read' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun));
+            Set-Annotations $f -ExitCode 1 -Stderr 'HTTP 502';
+
+            $result = Invoke-Watch $f;
+
+            $result.ExitCode | Should -Be 0;
+            Get-EventNames $result | Should -Be @('pipeline-failed');
+            $result.Events[0].Pipeline.FailedJobs[0].NoRunner | Should -BeFalse;
+        }
+
+        It 'reads no annotations for a head sha whose failure was already printed' {
+            $f = New-Fixture -Forge github;
+            Set-GitHub $f (New-PullRequest -Checks (New-CheckRun));
+            Set-Annotations $f;
+
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('pipeline-failed');
+            Get-EventNames (Invoke-Watch $f) | Should -Be @('none');
+
+            @(Get-WriteCalls $f 'api repos*').Count | Should -Be 1;
         }
     }
 

@@ -40,7 +40,7 @@
 
     Each event carries: Event, Request (Number, Url, State, Draft, Target, TargetIsDefault,
     HeadSha), Pipeline (State: none, running, passed or failed; Id; FailedJobs with Name,
-    Id and Url), Conflicted, Behind, Comments, Error and Actions. Comments is filled only
+    Id and Url, and on GitHub NoRunner and Reruns), Conflicted, Behind, Comments, Error and Actions. Comments is filled only
     on the `comments` event and holds only the comments not emitted before (Id, Author,
     Body, Path, Line, Resolved, Url, DiscussionId: on GitLab the id of the discussion the
     note belongs to, on GitHub null); every other event carries an empty Comments list.
@@ -49,6 +49,12 @@
     that succeeded since the last printed event, one sentence each (for example `marked
     merge request !12 ready`); a successful write prints no event of its own, so the next
     printed event, a terminal one included, carries it and the list starts over empty.
+
+    On GitHub, NoRunner on a failed job of a `pipeline-failed` event is true when the job
+    was cancelled because no hosted runner picked it up: its conclusion is CANCELLED and
+    one of its annotations is `The job was not acquired by Runner of type hosted even
+    after multiple attempts`. It is false when the annotations cannot be read. Reruns is
+    0. Other events that carry the pipeline leave NoRunner false.
 
     What was emitted is recorded in a state file, so a restarted watch does not repeat an
     event. An event is marked as emitted when it is printed. The state also records the
@@ -59,7 +65,9 @@
 
     The tracker and its CLI come from Get-IssueContext.ps1, called as a command. GitHub is
     read with `gh pr view`, `gh api graphql --paginate` (inline review threads, every
-    page; up to 100 comments per thread) and `gh repo view`. GitLab is read with
+    page; up to 100 comments per thread) and `gh repo view`, and, when `pipeline-failed` is
+    about to be printed, `gh api repos/{owner}/{repo}/check-runs/<id>/annotations` for each
+    cancelled job. GitLab is read with
     `glab api` alone: the newest merge request whose source branch is -Branch, that
     request, its failed pipeline jobs, its discussions (`--paginate`, every page), the
     project and, for a merged-results or merge-train pipeline, that pipeline's merge commit
@@ -268,6 +276,9 @@ function Get-GitHubSnapshot
     }
 
     $failedJobs = [System.Collections.Generic.List[object]]::new();
+    # The entries of $failedJobs that were cancelled and have a job id: only these can have
+    # been starved of a runner.
+    $cancelledJobs = [System.Collections.Generic.List[object]]::new();
     $pending = $false;
     $checks = @(Get-Prop $pr 'statusCheckRollup' | Where-Object { $_ });
     foreach ($check in $checks)
@@ -278,7 +289,7 @@ function Get-GitHubSnapshot
             if ($checkState -in 'PENDING', 'EXPECTED') { $pending = $true }
             elseif ($checkState -in 'FAILURE', 'ERROR')
             {
-                $failedJobs.Add([pscustomobject]@{ Name = Get-Prop $check 'context'; Id = $null; Url = Get-Prop $check 'targetUrl' });
+                $failedJobs.Add([pscustomobject]@{ Name = Get-Prop $check 'context'; Id = $null; Url = Get-Prop $check 'targetUrl'; NoRunner = $false; Reruns = 0 });
             }
             continue;
         }
@@ -288,11 +299,14 @@ function Get-GitHubSnapshot
             $pending = $true;
             continue;
         }
-        if ("$(Get-Prop $check 'conclusion')".ToUpperInvariant() -in 'FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE')
+        $conclusion = "$(Get-Prop $check 'conclusion')".ToUpperInvariant();
+        if ($conclusion -in 'FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE')
         {
             $url = Get-Prop $check 'detailsUrl';
             $jobId = if ("$url" -match '/job/(\d+)') { $Matches[1] } else { $null }
-            $failedJobs.Add([pscustomobject]@{ Name = Get-Prop $check 'name'; Id = $jobId; Url = $url });
+            $job = [pscustomobject]@{ Name = Get-Prop $check 'name'; Id = $jobId; Url = $url; NoRunner = $false; Reruns = 0 };
+            $failedJobs.Add($job);
+            if ($conclusion -eq 'CANCELLED' -and $null -ne $jobId) { $cancelledJobs.Add($job) }
         }
     }
 
@@ -332,7 +346,8 @@ function Get-GitHubSnapshot
     }
 
     return [pscustomobject]@{
-        Request    = [pscustomobject]@{
+        CancelledJobs = @($cancelledJobs)
+        Request       = [pscustomobject]@{
             Number          = $pr.number
             Url             = $pr.url
             State           = $state
@@ -341,15 +356,31 @@ function Get-GitHubSnapshot
             TargetIsDefault = ($pr.baseRefName -eq $default)
             HeadSha         = $pr.headRefOid
         }
-        Pipeline   = [pscustomobject]@{
+        Pipeline      = [pscustomobject]@{
             State      = $pipelineState
             Id         = if ($pipelineState -eq 'none') { $null } else { $pr.headRefOid }
             FailedJobs = @($failedJobs)
         }
-        Conflicted = ("$($pr.mergeable)".ToUpperInvariant() -eq 'CONFLICTING')
-        Behind     = ("$(Get-Prop $pr 'mergeStateStatus')".ToUpperInvariant() -eq 'BEHIND')
-        Comments   = @($comments)
+        Conflicted    = ("$($pr.mergeable)".ToUpperInvariant() -eq 'CONFLICTING')
+        Behind        = ("$(Get-Prop $pr 'mergeStateStatus')".ToUpperInvariant() -eq 'BEHIND')
+        Comments      = @($comments)
     };
+}
+
+# True when the check run of this id says that no hosted runner ever picked its job up. An
+# unreadable annotation list counts as no.
+function Test-NoRunnerJob([string]$Id)
+{
+    try
+    {
+        $annotations = @(Invoke-CliJson @('api', "repos/{owner}/{repo}/check-runs/$Id/annotations") | ForEach-Object { $_ });
+    }
+    catch
+    {
+        return $false;
+    }
+
+    return @($annotations | Where-Object { "$(Get-Prop $_ 'message')".Trim() -eq 'The job was not acquired by Runner of type hosted even after multiple attempts' }).Count -gt 0;
 }
 
 # Parent ids per pipeline sha: a commit's parents never change, so one lookup serves
@@ -632,6 +663,10 @@ function Invoke-Poll
     $pipelineId = "$($snapshot.Pipeline.Id)";
     if ($snapshot.Pipeline.State -eq 'failed' -and $state.Pipelines -notcontains $pipelineId)
     {
+        if ($tracker -eq 'github')
+        {
+            foreach ($job in $snapshot.CancelledJobs) { $job.NoRunner = Test-NoRunnerJob $job.Id }
+        }
         Write-Event 'pipeline-failed' $snapshot @() $state;
         $state.Pipelines = @($state.Pipelines) + $pipelineId;
         Save-State $state;
