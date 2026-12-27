@@ -632,6 +632,18 @@ Describe 'Save-Plan' {
                 }
             }
 
+            It 'converts the header of a numbered plan and keeps its heading' {
+                $f = New-Fixture -Existing;
+                Write-Plan $f -Name 'new.md' -Content "# Plan 2: a plan`n`nStatus: PLANNING`n";
+
+                $result = Invoke-SavePlan $f -PathValue (New-GitOnlyBin);
+
+                @($result.Format.Formatted) | Should -Contain 'widget/new.md';
+                $lines = @(git -C $f.PlansRepo show 'HEAD:widget/new.md');
+                $lines | Should -Contain '# Plan 2: a plan';
+                $lines | Should -Contain '- Status: PLANNING';
+            }
+
             It 'leaves a Key line inside a fenced code block and a body paragraph alone' {
                 $f = New-Fixture -Existing;
                 Write-Plan $f -Name 'new.md' -Content $script:OldPlan;

@@ -231,7 +231,7 @@ function Convert-PlanHeader
 
             # Lines keep their own terminators, so CRLF and LF files come back as they were.
             $lines = [regex]::Split($text, '(?<=\n)');
-            if ($lines.Count -eq 0 -or $lines[0] -notmatch '^#\s*Plan:') { continue }
+            if ($lines.Count -eq 0 -or $lines[0] -notmatch '^#\s*Plan(?:\s+\d+)?:') { continue }
 
             $region = 'header';
             $fence = $null;
