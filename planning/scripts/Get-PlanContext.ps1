@@ -250,7 +250,7 @@ function Get-PlanHeader([string]$PlanPath)
             continue;
         }
 
-        if (-not $title -and $line -match '^#\s*Plan:\s*(.+?)\s*$') { $title = $Matches[1]; continue }
+        if (-not $title -and $line -match '^#\s*Plan(?:\s+\d+)?:\s*(.+?)\s*$') { $title = $Matches[1]; continue }
         if (-not $status -and $line -match '^(?:[-*+]\s+)?Status:\s*(\S+)') { $status = $Matches[1]; continue }
         if (-not $branch -and $line -match '^(?:[-*+]\s+)?Branch:\s*(\S+)') { $branch = $Matches[1]; continue }
         if (-not $stacksOn -and $line -match '^(?:[-*+]\s+)?Stacks-on:\s*(\S+)') { $stacksOn = $Matches[1]; continue }
