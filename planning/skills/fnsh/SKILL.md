@@ -182,13 +182,15 @@ arrives while you handle another comes as a new exit and waits its turn.
 
 Every event carries `Event`, `Request` (`Number`, `Url`, `State`, `Target`,
 `TargetIsDefault`, `HeadSha`, `Draft`), `Pipeline` (`State`, `Id`, `FailedJobs`
-with `Name`, `Id`, `Url`), `Conflicted`, `Behind`, `Comments`, `Error` and
-`Actions`. `Comments` is filled only on the `comments` event; it is empty on
-every other. Each comment carries `Id`, `Author`, `Body`, `Path`, `Line`,
-`Resolved`, `Url` and `DiscussionId`, the GitLab discussion the comment belongs
-to, `null` on GitHub. `Error` is null unless a forge write the script tried
-failed. `Actions` lists, one sentence each, the writes the script made since the
-last event.
+with `Name`, `Id`, `Url` and, on GitHub, `NoRunner`, `Aggregate` and `Reruns`),
+`Conflicted`, `Behind`, `Comments`, `Error` and `Actions`. `Comments` is filled
+only on the `comments` event; it is empty on every other. Each comment carries
+`Id`, `Author`, `Body`, `Path`, `Line`, `Resolved`, `Url` and `DiscussionId`,
+the GitLab discussion the comment belongs to, `null` on GitHub. `Error` is null
+unless a forge write the script tried failed; a failed re-run (see
+`pipeline-failed`) leaves it null and puts its error in `Actions`. `Actions`
+otherwise lists, one sentence each, the writes the script made since the last
+event.
 
 #### `no-request`
 
@@ -217,7 +219,8 @@ Add either to the run summary.
 
 #### `pipeline-failed`
 
-Send the fixer the failed jobs (`Pipeline.FailedJobs`) and the target. It reads
+Send the fixer the failed jobs (`Pipeline.FailedJobs`) and the target, leaving
+out every job with `NoRunner` or `Aggregate` true (see **No runner**). It reads
 the jobs' logs and classifies each failure as one of:
 
 - **caused by the branch** — by the branch's changes, the diff from the merge
@@ -232,6 +235,13 @@ the jobs' logs and classifies each failure as one of:
 Unrelated: report the evidence the fixer gives, and fix nothing. Caused by the
 branch: the fixer fixes, the verifier runs the checks to verify with, you commit
 a `fixup!` and push (see _Committing and pushing_).
+
+**No runner.** The watch script re-runs jobs that no runner picked up. A job
+with `NoRunner` or `Aggregate` true is already classified: do not send it to the
+fixer, and fix nothing. When the event holds only such jobs, the re-run command
+failed: report them with the error from `Actions`. Beside other failures, you
+may retry a `NoRunner` job under the flaky rule below, unless you retry another
+job of the same workflow run. `Reruns` does not count towards that bound.
 
 **Flaky.** Without the evidence the failure is plain unrelated. The suggestion
 in a flaky report is concrete, for example the job's history on the target
@@ -251,10 +261,10 @@ head sha, never by `Id`, and keep them in the run's item list. Retry with
 
 On GitHub there is no pipeline id: `Pipeline.Id` is the head sha, and the event
 fires once per head sha, after all checks finish. On GitLab the event fires once
-per pipeline id, and a job retry keeps that id. On both forges, a job that fails
-again after a re-run, whether fnsh retried it or the user did, gives no new
-event. Say so when you report an unrelated failure you did not retry, since a
-re-run is the usual next move.
+per pipeline id, and a job retry keeps that id. On both forges, after
+`pipeline-failed`, a job that fails again after a re-run, whether fnsh retried
+it or the user did, gives no new event. Say so when you report an unrelated
+failure you did not retry, since a re-run is the usual next move.
 
 #### `comments`
 
@@ -455,7 +465,11 @@ or `no draft reply (GitHub)`. The mapping from the script's result is under
 `comments`.
 
 Every entry of an event's `Actions` is an item too: the writes the watch script
-made since the last event.
+made since the last event, and any re-run command that failed, with its error.
+
+A `NoRunner` job's item gives its name, URL, `Reruns`, that runner capacity and
+not the branch is the cause, and any retry. An `Aggregate` job gets no item of
+its own.
 
 A job judged flaky is one item per job. Its item replaces the fixed and pushed
 bullets above with:
@@ -511,15 +525,16 @@ You do every commit, rebase and push; members never do.
   the code, or, when no branch commit did, on the branch commit that made the
   fix necessary.
 - **No forge writes.** The only writes are `git push` and, by you alone, the
-  retry of a job judged flaky (see `pipeline-failed`) and a GitLab draft note
-  replying to a comment the run fixed (see `comments`). You never publish a
-  draft: the user does. Apart from those, neither you nor a member posts,
-  comments, replies, resolves, approves, merges or closes anything on the forge;
-  posting a published comment, resolving a thread, approving, merging and
-  closing stay forbidden. The watch script marks a GitLab draft ready and starts
-  a GitLab pipeline for a head that has none; you run neither. Members never
-  write to the forge. Verdicts on review comments go to the user in this
-  session.
+  retry of a job judged flaky or of a `NoRunner` job beside other failures (see
+  `pipeline-failed`) and a GitLab draft note replying to a comment the run fixed
+  (see `comments`). You never publish a draft: the user does. Apart from those,
+  neither you nor a member posts, comments, replies, resolves, approves, merges
+  or closes anything on the forge; posting a published comment, resolving a
+  thread, approving, merging and closing stay forbidden. The watch script marks
+  a GitLab draft ready, starts a GitLab pipeline for a head that has none and
+  re-runs jobs no runner picked up; you run neither of the GitLab writes.
+  Members never write to the forge. Verdicts on review comments go to the user
+  in this session.
 - **No force push.** Never `--force`, `--force-with-lease`, `-f` or a `+`
   refspec. After a rebase for `conflict` or `behind` the user pushes, and fixes
   made before that stay local.
